@@ -113,5 +113,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" dist/* --title "Orion ${GITHUB_REF_NAME}" --generate-notes \
-            || gh release upload "${GITHUB_REF_NAME}" dist/* --clobber
+          version="${GITHUB_REF_NAME#v}"
+          notes_file="${RUNNER_TEMP}/release-notes.md"
+          tr -d '\r' < app/src/main/assets/changelog.txt | awk -v ver="## ${version}" '
+            $0 == ver { found=1; print; next }
+            found && /^## / { exit }
+            found { print }
+          ' > "${notes_file}"
+          if [ -n "$(tr -d '[:space:]' < "${notes_file}")" ]; then
+            gh release create "${GITHUB_REF_NAME}" dist/* --title "Orion ${GITHUB_REF_NAME}" --notes-file "${notes_file}" \
+              || (gh release upload "${GITHUB_REF_NAME}" dist/* --clobber && gh release edit "${GITHUB_REF_NAME}" --notes-file "${notes_file}")
+          else
+            gh release create "${GITHUB_REF_NAME}" dist/* --title "Orion ${GITHUB_REF_NAME}" --generate-notes \
+              || gh release upload "${GITHUB_REF_NAME}" dist/* --clobber
+          fi

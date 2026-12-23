@@ -1,3 +1,14 @@
+## 1.0.0-beta.6
+- DirectAudio: added Bannerlator's DirectAudio (Experimental) sound driver (v1.4.1 for Wine 10/11 and Android SDK 28/35) alongside ALSA and PulseAudio
+- PulseAudio 13.0: replaced PulseAudio 17 + Oboe with Bannerlator's PulseAudio 13.0 (module-aaudio-sink) and native pasink suspend/resume and route recovery
+- Audio tuning: added Sound → Audio tuning presets (Auto / Smart, Low latency, Balanced, Stable, Custom) with custom buffer and latency controls
+- Microphone: added per-container and per-game Microphone toggle across DirectAudio and PulseAudio (module-pipe-source) with permission handling
+- Frame Gen: added Bannerlator's LSFG Native (with Lossless.dll import in Settings), WFG and Win-FG Native alongside Orion FG in Graphics → Frame Gen
+- Display Sync: added Display → Sync mode selector (esync, ntsync, fsync, wineserver) and removed redundant WINEESYNC / WINENTSYNC env overrides
+- Processor: added Processor → Box64EC option and Force SSBS (libforce_ssbs.so) toggle for arm64ec containers and games
+- Direct Controller: added Game → Direct controller (libfakeinput.so) with stick update rate, controller identity, rumble target, intensity and motor options
+- Package ID: changed applicationId to com.orion.mod for side-by-side install alongside com.orion.emu with path and symlink remapping
+
 ## 1.0.0-beta.5
 - Package ID: changed Android applicationId to com.orion.mod so this build can be installed alongside com.orion.emu
 - Frame Gen: added Bannerlator's LSFG Native, WFG and Win-FG Native alongside Orion FG in the in-game Graphics → Frame Gen menu

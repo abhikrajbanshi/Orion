@@ -168,3 +168,14 @@ target_link_libraries(audiotap
         log
         dl
 )
+
+# Android <= 12 (API < 33) compatibility shim for PulseAudio 17.0.0 (backtrace/memfd_create)
+add_library(pulse_compat SHARED
+        orion/pulse_compat.c
+)
+
+target_compile_options(pulse_compat PRIVATE -Wall -Wextra -fvisibility=hidden)
+
+target_link_libraries(pulse_compat
+        dl
+)

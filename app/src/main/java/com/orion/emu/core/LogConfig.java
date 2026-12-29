@@ -162,6 +162,7 @@ public final class LogConfig {
             if (dxvk.equals("default") && !env.has("DXVK_LOG_LEVEL")) env.put("DXVK_LOG_LEVEL", "err");
             if (vkd3d.equals("default") && !env.has("VKD3D_DEBUG")) env.put("VKD3D_DEBUG", "err");
             if (get("wrapper").equals("default") && !env.has("WRAPPER_LOG_LEVEL")) env.put("WRAPPER_LOG_LEVEL", "info,error");
+            if (!env.has("BANNER_AUDIO_DIRECT_LOG")) env.put("BANNER_AUDIO_DIRECT_LOG", "1");
             if (!env.has("BOX64_SHOWSEGV")) env.put("BOX64_SHOWSEGV", "1");
             if (!env.has("BOX64_SHOWBT")) env.put("BOX64_SHOWBT", "1");
         }

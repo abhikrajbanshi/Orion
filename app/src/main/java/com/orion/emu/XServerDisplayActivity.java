@@ -645,7 +645,9 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
             diagFeatures.put("directController", dcOn ? "on" : "off");
             diagFeatures.put("ramBooster", "1".equals(ramBoostOn) ? ramBoostProfile : "off");
             diagFeatures.put("frameGen", fgLabel);
-            diagFeatures.put("logConfig", logConfig.text() + (debugCapture ? " + next-run-debug" : ""));
+            String cfgText = logConfig.text().trim();
+            if (cfgText.isEmpty()) cfgText = "default";
+            diagFeatures.put("logConfig", debugCapture ? (cfgText + " + next-run-debug") : cfgText);
             diagFinished = false;
             com.orion.emu.library.DiagnosticsStore.INSTANCE.startSession(
                     this,

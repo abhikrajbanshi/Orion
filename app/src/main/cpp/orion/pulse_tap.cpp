@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/system_properties.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include <atomic>
@@ -63,6 +64,13 @@ std::string toString(JNIEnv *env, jstring s) {
 bool loadLibraries(const std::string &dir) {
     std::lock_guard<std::mutex> g(gLock);
     if (gLoaded) return true;
+
+    char sdk_buf[16] = {0};
+    if (__system_property_get("ro.build.version.sdk", sdk_buf) > 0 && atoi(sdk_buf) < 33) {
+        if (!dlopen("libpulse_compat.so", RTLD_NOW | RTLD_GLOBAL)) {
+            __android_log_print(ANDROID_LOG_WARN, TAG, "libpulse_compat.so preload failed: %s", dlerror());
+        }
+    }
 
     // libc++_shared.so: the app's own copy is used when it has one (the libraries find it by name); otherwise the pack's
     const char *names[] = {"libc++_shared.so", "libcharset.so", "libiconv.so", "libltdl.so", "libtermux-platform-ns.so", "libsndfile.so",

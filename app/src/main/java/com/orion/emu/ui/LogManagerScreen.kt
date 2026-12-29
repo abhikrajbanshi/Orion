@@ -61,6 +61,9 @@ import java.util.Date
 import java.util.Locale
 
 private val LOG_CATEGORIES = listOf("All", "Wine", "Audio", "GFX", "Android")
+private val AUDIO_WINE_FILTER = Regex("(?i)(winedirectaudio|directaudio|banner_audio|pulseaudio|libpulse|libaudiotap|audiotap|pasink|oboe|aaudio|winepulse|winealsa|dsound|mmdevapi|xaudio|openal)")
+private val AUDIO_LOGCAT_FILTER = Regex("(?i)(DirectAudio|PulseAudioComponent|pasink|PulseTap|AudioTap|module-oboe|oboe|AAudio|MicrophoneComponent|AudioRecord|libpulse|BANNER_AUDIO)")
+private val GFX_FILTER = Regex("(?i)(FrameGen|ZeroFG|lsfg|winfg|dxvk|vkd3d|DXMALI|dxml|Adrenotools|VulkanWrapper|VK_ERROR|EGL_BAD_|GL_OUT_OF_MEMORY|MaliBridge|mld3d)")
 
 private fun formatStatus(status: String): String = when (status) {
     "app-crash" -> "App Crash"
@@ -278,8 +281,16 @@ fun LogManagerScreen(model: LibraryViewModel) {
             else {
                 val base = when (category) {
                     1 -> input.wineLines
-                    2 -> input.pulseLines
-                    3 -> input.componentLogs.entries.flatMap { (name, lines) -> lines.map { "[$name] $it" } }
+                    2 -> buildList {
+                        addAll(input.pulseLines.map { "[pulse] $it" })
+                        input.wineLines.filter { AUDIO_WINE_FILTER.containsMatchIn(it) }.forEach { add("[wine] $it") }
+                        input.logcatLines.filter { AUDIO_LOGCAT_FILTER.containsMatchIn(it) }.forEach { add("[logcat] $it") }
+                    }
+                    3 -> buildList {
+                        input.componentLogs.entries.forEach { (name, lines) -> lines.forEach { add("[$name] $it") } }
+                        input.wineLines.filter { GFX_FILTER.containsMatchIn(it) }.forEach { add("[wine] $it") }
+                        input.logcatLines.filter { GFX_FILTER.containsMatchIn(it) }.forEach { add("[logcat] $it") }
+                    }
                     4 -> input.logcatLines
                     else -> buildList {
                         if (input.stack.isNotBlank()) addAll(input.stack.lines())

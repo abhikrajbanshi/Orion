@@ -172,7 +172,7 @@ object DiagnosticsStore {
         meta.put("endedAt", System.currentTimeMillis())
         writeJson(metaFile, meta)
 
-        captureArtifacts(dir, meta, logcatLimit = if (abnormal) 700 else 300)
+        captureArtifacts(dir, meta, logcatLimit = if (abnormal) 700 else 500)
     }
 
     private fun recordUncaughtCrash(context: Context, threadName: String, stack: String) {
@@ -436,10 +436,18 @@ object DiagnosticsStore {
         }
     }
 
+    private val logcatNoise = Regex(" XServerDisplayActivity: on(ModifyWindowProperty|MapWindow|DestroyWindow):| I chatty\\s+:| type=1400 audit\\(.*sysfs_mm")
+
     private fun readLogcatTail(lines: Int): List<String> = runCatching {
-        val proc = ProcessBuilder("logcat", "-d", "-v", "threadtime", "-t", lines.toString()).redirectErrorStream(true).start()
+        val fetch = maxOf(lines * 6, 2_500)
+        val proc = ProcessBuilder("logcat", "-d", "-v", "threadtime", "-t", fetch.toString()).redirectErrorStream(true).start()
         Thread { runCatching { Thread.sleep(2500); proc.destroy() } }.apply { isDaemon = true }.start()
-        proc.inputStream.bufferedReader().readLines().also { proc.destroy() }
+        proc.inputStream.bufferedReader().readLines()
+            .asSequence()
+            .filter { it.isNotBlank() && !logcatNoise.containsMatchIn(it) }
+            .toList()
+            .takeLast(lines)
+            .also { proc.destroy() }
     }.getOrDefault(emptyList())
 
     private fun readLinesSafe(file: File): List<String> =

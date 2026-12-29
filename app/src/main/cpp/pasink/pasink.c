@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/system_properties.h>
 #include <android/log.h>
 
 #define TAG "pasink"
@@ -128,6 +129,12 @@ static void *open_lib(const char *dir, const char *name) {
 
 static int load_pa_api(const char *dir, pa_api *api) {
     memset(api, 0, sizeof(*api));
+    char sdk_buf[16] = {0};
+    if (__system_property_get("ro.build.version.sdk", sdk_buf) > 0 && atoi(sdk_buf) < 33) {
+        if (!dlopen("libpulse_compat.so", RTLD_NOW | RTLD_GLOBAL)) {
+            LOGW("dlopen libpulse_compat.so failed: %s", dlerror());
+        }
+    }
     char conf[1024];
     snprintf(conf, sizeof(conf), "%s/pasink_client.conf", dir);
     FILE *f = fopen(conf, "w");

@@ -62,4 +62,27 @@ class DiagnosticsAnalyzerTest {
         assertTrue(report.length <= 12_000)
         assertEquals(DiagnosticsAnalyzer.IssueSeverity.CRASH, DiagnosticsAnalyzer.analyze(input).issues.first().severity)
     }
+
+    @Test
+    fun `detects pulseaudio linker failure and keeps clean directaudio info noise free`() {
+        val linkerFail = DiagnosticsAnalyzer.analyze(
+            DiagnosticsAnalyzer.AnalysisInput(
+                status = "ok",
+                wineLines = listOf(
+                    "CANNOT LINK EXECUTABLE \"/data/user/0/com.orion.mod/files/pulseaudio/pulseaudio\": cannot locate symbol \"backtrace\"",
+                ),
+            ),
+        )
+        assertTrue(linkerFail.issues.any { it.feature == "PulseAudio" })
+
+        val cleanDirect = DiagnosticsAnalyzer.analyze(
+            DiagnosticsAnalyzer.AnalysisInput(
+                status = "ok",
+                logcatLines = listOf(
+                    "12-29 21:40:00.000 I DirectAudio: config: period 10 ms min 4 ms watchdog 1",
+                ),
+            ),
+        )
+        assertTrue(cleanDirect.issues.isEmpty())
+    }
 }

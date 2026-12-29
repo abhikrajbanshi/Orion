@@ -200,6 +200,7 @@ public class PulseAudioComponent extends EnvironmentComponent implements GameRec
     /** pactl against this PulseAudio: its output on success, null on failure. */
     private String pactl(String... args) {
         File dir = pulseDir();
+        com.orion.emu.library.PulseAudioCompat.ensureCompat(context, dir);
         List<String> command = new ArrayList<>();
         command.add(new File(dir, "pactl").getAbsolutePath());
         command.add("--server=" + pulseServer());
@@ -207,6 +208,10 @@ public class PulseAudioComponent extends EnvironmentComponent implements GameRec
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.environment().put("LD_LIBRARY_PATH", new File(dir, "modules") + ":" + dir);
         builder.environment().put("HOME", dir.getAbsolutePath());
+        if (android.os.Build.VERSION.SDK_INT < 33) {
+            String compat = com.orion.emu.library.PulseAudioCompat.compatLibPath(context);
+            if (compat != null) builder.environment().put("LD_PRELOAD", compat);
+        }
         java.lang.Process process = null;
         try {
             process = builder.start();
@@ -363,6 +368,7 @@ public class PulseAudioComponent extends EnvironmentComponent implements GameRec
             extractFromAssets(workingDir);
             Sha256Util.writeToFile(sumFile, sha256Sum);
         }
+        com.orion.emu.library.PulseAudioCompat.ensureCompat(context, workingDir);
 
         // Remove stale CLI/FIFO paths so module-pipe-source never hits EEXIST
         new File(workingDir, "cli").delete();
@@ -386,6 +392,10 @@ public class PulseAudioComponent extends EnvironmentComponent implements GameRec
         daemonEnv.put("LD_LIBRARY_PATH", modulesDir + ":" + workingDir.getAbsolutePath());
         daemonEnv.put("HOME", workingDir.getAbsolutePath());
         daemonEnv.put("TMPDIR", environment.getImageFs().getTmpDir().getAbsolutePath());
+        if (android.os.Build.VERSION.SDK_INT < 33) {
+            String compat = com.orion.emu.library.PulseAudioCompat.compatLibPath(context);
+            if (compat != null) daemonEnv.put("LD_PRELOAD", compat);
+        }
         String latency = this.envVars.get("PULSE_LATENCY_MSEC");
         if (!latency.isEmpty()) daemonEnv.put("PULSE_LATENCY_MSEC", latency);
 

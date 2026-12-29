@@ -1,16 +1,40 @@
 ## 1.0.0-beta.7
 ### Added in this release
-- Log Manager: added Settings → Privacy and security → Log manager with always-on local session diagnostics, automatic subsystem/mod fault and crash detection (DirectAudio, PulseAudio, Frame Gen, Graphics / Vulkan / DX, Translator / CPU / Sync, Direct Controller / Mic, Wine / Guest Program, and App / Android Runtime), ApplicationExitInfo crash/OOM/ANR tracking, one-shot next-run debug capture toggle, scrubbed paste-ready Markdown reports, and log file previews
+- Log Manager: added Settings → Privacy and security → Log manager with always-on local session diagnostics, automatic subsystem/mod fault and crash detection (DirectAudio, PulseAudio, Frame Gen, Graphics / Vulkan / DX, Translator / CPU / Sync, Direct Controller / Mic, Wine / Guest Program, App / Android Runtime), ApplicationExitInfo crash/OOM/ANR tracking, one-shot next-run debug capture toggle, scrubbed paste-ready Markdown reports, and log file previews
 - PulseAudio 17.0.0: updated PulseAudio from 13.0 to 17.0.0 with Oboe AAudio/OpenSL ES sink, libpulse-simple recording tap, and pasink route recovery / suspend-resume
-- Upstream Orion-team sync: merged GustaveE33/Orion-team main (itch.io store & downloads, in-game screen recording with DirectAudio & PulseAudio taps and screenshots, MLD3D MaliBridge VKD3D option, selective Setup Backup & Restore, forced Orion FG low-FPS/hitch interpolation, touchscreen gestures & three-finger keyboard tap, controller menu focus & background music, AMOLED/system appearance colors, Prefer game-folder DLLs toggle, and Wine Sync Auto default)
-- DirectAudio: uses Orion-team's DirectAudio implementation (v1.4.1 for Wine 10/11 + Linux relay assets, default sound driver with PulseAudio fallback, latency slider, adaptive buffer, and mic controls)
 
-### Previously added in this fork
-- Frame Gen: LSFG Native (with Lossless.dll import in Settings), WFG, and Win-FG Native alongside Orion FG in Graphics → Frame Gen
-- Audio tuning & Microphone: Sound → Audio tuning presets (Auto / Smart, Low latency, Balanced, Stable, Custom, Oboe backend) and per-container/per-game Microphone toggle across DirectAudio and PulseAudio
-- Display Sync & Processor: Display → Sync mode selector (esync, ntsync, fsync, wineserver), Box64EC option, Force SSBS (libforce_ssbs.so) toggle for arm64ec, and RAM Booster in Processor
-- Direct Controller: Game → Direct controller (libfakeinput.so) with stick rate, controller identity, rumble target, intensity, and motor controls
-- Package ID: com.orion.mod applicationId for side-by-side install alongside com.orion.emu with path and symlink remapping
+### Frame generation and graphics (merged & fork features)
+- Multi-engine Frame Gen: kept LSFG Native (with Lossless.dll import in Settings), WFG, and Win-FG Native alongside Orion Frame Generation (previously added in beta.5/beta.6)
+- Orion FG tuning: frame-generation cost modes (Auto, Full, Balanced, Fast), force-setting behavior, and forced low-FPS / hitch interpolation (even below 10 FPS)
+- Graphics & Display: Display Sync (esync, ntsync, fsync, wineserver, Auto default), Box64EC, Force SSBS, Direct Controller, MLD3D (MaliBridge VKD3D) option, Prefer game-folder DLLs toggle, and custom-resolution handling
+- Visuals: improved wide artwork selection and animated menu background stars
+
+### Audio
+- DirectAudio: uses Orion-team DirectAudio support for supported Wine versions with PulseAudio fallback, adaptive audio buffer option, latency controls, and DirectAudio game audio tap for recording
+- PulseAudio & Audio tuning: PulseAudio 17.0.0 Oboe backend + Sound → Audio tuning presets (Auto / Smart, Low latency, Balanced, Stable, Custom, Oboe API) and per-container / per-game Microphone toggle (kept from beta.6)
+- Menus: background music in Orion menus (toggleable under Feel)
+
+### Screen recording and screenshots
+- In-game recording: recording controls with 120 FPS recording support, game-resolution recording, configurable bitrate, recording timer/badge, and audio capture support (DirectAudio & PulseAudio taps)
+- Screenshots: in-game Screenshot tile with Orion glass notice feedback
+
+### Storage, backup and file management
+- Storage manager: new Storage manager screen with volume discovery for internal storage, SD cards, and USB OTG drives, Orion storage usage breakdown, cache and log cleanup, Android file upload additions, and improved external-storage handling
+- Setup Backup & Restore: portable .zip backups in Orion/SetupBackup, custom naming, expandable items, backup chooser, batch delete, and first-launch setup import
+
+### Appearance and interface
+- Themes & Colors: AMOLED black mode (disabled under the already-black Orion theme) and Android 12+ wallpaper / Material You system colors as the second Color option
+- Scaling & Controls: text-size scaling (80%–140%) and interface-size scaling (80%–125%) with reset buttons for both, theme/card color refresh fixes, Look settings moved into Orion settings under Feel, and improved controller focus outlines and scrolling
+- Touch gestures: touchscreen gestures and three-finger keyboard tap support
+
+### Performance and hardware
+- Tuning & Sensors: CPU topology detection, Wine Sync support and tests, RAM Booster improvements and relocation to Processor settings, CPU/sync/RAM Booster/GSR preset optimizations, expanded HUD sensor support, and processor and power-setting improvements
+
+### Store and library
+- Store integration: itch.io store catalog & downloads alongside Steam, GOG, and Epic Games, faster store-game info loading, parallel downloads and cache clearing, active downloads restored to the top, store-card background fixes, Orion source shown first with Official tag, removed "Comes with Orion" labels, and improved game/library artwork behavior
+
+### Package ID (from beta.5 / beta.6)
+- Side-by-side install: keeps com.orion.mod applicationId with path and symlink remapping so this build installs alongside com.orion.emu
 
 ## 1.0.0-beta.6
 - DirectAudio: added Bannerlator's DirectAudio (Experimental) sound driver (v1.4.1 for Wine 10/11 and Android SDK 28/35) alongside ALSA and PulseAudio

@@ -25,6 +25,8 @@ jobs:
       - name: Install Zstandard
         run: sudo apt-get update && sudo apt-get install -y zstd
       - name: Fetch latest MaliBridge release and package MLD3D
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/prepare_mld3d.py
       - uses: actions/upload-artifact@v4
         with:

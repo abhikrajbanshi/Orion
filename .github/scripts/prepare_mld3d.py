@@ -15,12 +15,15 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
 
 REPOSITORY = "ASEbrahim/MaliBridge"
 API_LATEST = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
+WEB_LATEST = f"https://github.com/{REPOSITORY}/releases/latest"
 USER_AGENT = "Orion-Mld3d-Packager/1.0"
 DEX_BUILD = re.compile(rb"MLD3D\s+([0-9a-f]{7,40})\s+\(vkd3d-proton", re.IGNORECASE)
 SHA256 = re.compile(r"\b([0-9a-fA-F]{64})\b")
@@ -28,14 +31,22 @@ PE_ARM64 = 0xAA64
 
 
 def request(url: str):
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": USER_AGENT,
-            "Accept": "application/vnd.github+json",
-        },
-    )
-    return urllib.request.urlopen(req, timeout=60)
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/vnd.github+json" if url.startswith("https://api.github.com/") else "*/*",
+    }
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token and url.startswith("https://api.github.com/"):
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
+    for attempt in range(3):
+        try:
+            return urllib.request.urlopen(req, timeout=60)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (429, 500, 502, 503, 504) and attempt < 2:
+                time.sleep(2 * (attempt + 1))
+                continue
+            raise
 
 
 def download(url: str, destination: Path) -> None:
@@ -52,15 +63,36 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def resolve_release_via_web() -> tuple[str, list[dict[str, str]]]:
+    with request(WEB_LATEST) as response:
+        final_url = response.geturl()
+    tag = final_url.rstrip("/").rsplit("/", 1)[-1]
+    if not tag or tag == "latest":
+        raise RuntimeError(f"Could not determine MaliBridge release tag from {final_url}")
+    assets_url = f"https://github.com/{REPOSITORY}/releases/expanded_assets/{tag}"
+    with request(assets_url) as response:
+        html = response.read().decode("utf-8", errors="replace")
+    hrefs = re.findall(rf'href="(/[^"]+/releases/download/{re.escape(tag)}/[^"]+)"', html)
+    assets = [
+        {"name": href.rsplit("/", 1)[-1], "browser_download_url": f"https://github.com{href}"}
+        for href in dict.fromkeys(hrefs)
+    ]
+    return tag, assets
+
+
 def latest_release(work: Path) -> tuple[Path, str, str]:
-    with request(API_LATEST) as response:
-        release = json.load(response)
-
-    tag = release.get("tag_name")
-    if not isinstance(tag, str) or not tag:
-        raise RuntimeError("GitHub's latest MaliBridge release did not provide a tag")
-
-    assets = release.get("assets", [])
+    try:
+        with request(API_LATEST) as response:
+            release = json.load(response)
+        tag = release.get("tag_name")
+        if not isinstance(tag, str) or not tag:
+            raise RuntimeError("GitHub's latest MaliBridge release did not provide a tag")
+        assets = release.get("assets", [])
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (403, 429):
+            raise
+        print(f"GitHub API returned HTTP {exc.code}; falling back to web release lookup", file=sys.stderr, flush=True)
+        tag, assets = resolve_release_via_web()
     apk_assets = [
         asset for asset in assets
         if asset.get("name", "").lower().endswith(".apk")

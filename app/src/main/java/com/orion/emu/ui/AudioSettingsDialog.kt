@@ -88,7 +88,8 @@ fun AudioSettingsDialog(
                 Modifier.padStart(selected),
                 detail = preset.desc,
                 onClick = {
-                    cfg = if (directBuffer) preset.cfg.copy(latencyMsec = cfg.latencyMsec) else preset.cfg
+                    cfg = if (directBuffer) preset.cfg.copy(latencyMsec = cfg.latencyMsec)
+                    else preset.cfg.copy(oboeApi = cfg.oboeApi)
                 },
                 trailing = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -109,28 +110,40 @@ fun AudioSettingsDialog(
         )
 
         Column(Modifier.fillMaxWidth().alpha(if (custom) 1f else 0.55f)) {
-            val perfChoices = if (directBuffer) listOf(0 to "None", 1 to "Low latency")
-            else listOf(0 to "None", 1 to "Low latency", 2 to "Power")
-            val perfIndex = perfChoices.indexOfFirst { it.first == shown.perfMode }.coerceAtLeast(0)
-
-            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
-                Text("Output mode", color = Ink, style = MaterialTheme.typography.bodyLarge)
-                Spacer(Modifier.height(6.dp))
-                Segmented(perfChoices.map { it.second }, perfIndex, Modifier.fillMaxWidth()) { idx ->
-                    if (custom) cfg = cfg.copy(perfMode = perfChoices[idx].first)
-                }
-            }
-
-            SettingRow(
-                "Adaptive buffer",
-                detail = "Grows buffer automatically only if audio underruns occur",
-                onClick = if (custom) ({ cfg = cfg.copy(adaptive = !shown.adaptive) }) else null,
-                trailing = {
-                    Toggle(shown.adaptive) { next ->
-                        if (custom) cfg = cfg.copy(adaptive = next)
+            if (driverId == "pulseaudio") {
+                val apiChoices = listOf(0 to "AAudio", 1 to "OpenSL ES")
+                val apiIndex = apiChoices.indexOfFirst { it.first == shown.oboeApi }.coerceAtLeast(0)
+                Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
+                    Text("Oboe backend", color = Ink, style = MaterialTheme.typography.bodyLarge)
+                    Spacer(Modifier.height(6.dp))
+                    Segmented(apiChoices.map { it.second }, apiIndex, Modifier.fillMaxWidth()) { idx ->
+                        if (custom) cfg = cfg.copy(oboeApi = apiChoices[idx].first)
                     }
-                },
-            )
+                }
+            } else {
+                val perfChoices = if (directBuffer) listOf(0 to "None", 1 to "Low latency")
+                else listOf(0 to "None", 1 to "Low latency", 2 to "Power")
+                val perfIndex = perfChoices.indexOfFirst { it.first == shown.perfMode }.coerceAtLeast(0)
+
+                Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
+                    Text("Output mode", color = Ink, style = MaterialTheme.typography.bodyLarge)
+                    Spacer(Modifier.height(6.dp))
+                    Segmented(perfChoices.map { it.second }, perfIndex, Modifier.fillMaxWidth()) { idx ->
+                        if (custom) cfg = cfg.copy(perfMode = perfChoices[idx].first)
+                    }
+                }
+
+                SettingRow(
+                    "Adaptive buffer",
+                    detail = "Grows buffer automatically only if audio underruns occur",
+                    onClick = if (custom) ({ cfg = cfg.copy(adaptive = !shown.adaptive) }) else null,
+                    trailing = {
+                        Toggle(shown.adaptive) { next ->
+                            if (custom) cfg = cfg.copy(adaptive = next)
+                        }
+                    },
+                )
+            }
 
             val latRange = if (directBuffer) 4f..120f else 20f..200f
             val latLabel = if (directBuffer) "Audio buffer" else "Guest buffer (winepulse)"
@@ -153,21 +166,23 @@ fun AudioSettingsDialog(
                 )
             }
 
-            FrameStepperRow(
-                title = "Initial sink buffer",
-                valueLabel = if (shown.bufferFrames > 0) "${shown.bufferFrames} frames" else "Auto",
-                enabled = custom,
-                onMinus = { cfg = cfg.copy(bufferFrames = (cfg.bufferFrames - 256).coerceAtLeast(0)) },
-                onPlus = { cfg = cfg.copy(bufferFrames = (cfg.bufferFrames + 256).coerceAtLeast(0)) },
-            )
+            if (driverId != "pulseaudio") {
+                FrameStepperRow(
+                    title = "Initial sink buffer",
+                    valueLabel = if (shown.bufferFrames > 0) "${shown.bufferFrames} frames" else "Auto",
+                    enabled = custom,
+                    onMinus = { cfg = cfg.copy(bufferFrames = (cfg.bufferFrames - 256).coerceAtLeast(0)) },
+                    onPlus = { cfg = cfg.copy(bufferFrames = (cfg.bufferFrames + 256).coerceAtLeast(0)) },
+                )
 
-            FrameStepperRow(
-                title = "Max sink buffer",
-                valueLabel = if (shown.maxBufferFrames > 0) "${shown.maxBufferFrames} frames" else "Device max",
-                enabled = custom,
-                onMinus = { cfg = cfg.copy(maxBufferFrames = (cfg.maxBufferFrames - 256).coerceAtLeast(0)) },
-                onPlus = { cfg = cfg.copy(maxBufferFrames = (cfg.maxBufferFrames + 256).coerceAtLeast(0)) },
-            )
+                FrameStepperRow(
+                    title = "Max sink buffer",
+                    valueLabel = if (shown.maxBufferFrames > 0) "${shown.maxBufferFrames} frames" else "Device max",
+                    enabled = custom,
+                    onMinus = { cfg = cfg.copy(maxBufferFrames = (cfg.maxBufferFrames - 256).coerceAtLeast(0)) },
+                    onPlus = { cfg = cfg.copy(maxBufferFrames = (cfg.maxBufferFrames + 256).coerceAtLeast(0)) },
+                )
+            }
         }
     }
 }

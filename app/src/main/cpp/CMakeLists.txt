@@ -147,7 +147,7 @@ target_link_libraries(force_ssbs
         dl
 )
 
-# pasink: lightweight PulseAudio 13.0 client for sink suspend/resume, route recovery, and mic state queries
+# pasink: lightweight PulseAudio 17.0.0 client for sink suspend/resume, route recovery, and mic state queries
 add_library(pasink SHARED
         pasink/pasink.c
 )

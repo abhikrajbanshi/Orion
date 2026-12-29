@@ -1,8 +1,9 @@
-// pasink — lightweight dlopen-based PulseAudio 13.0 client for sink recovery and source-output checks.
+// pasink — lightweight dlopen-based PulseAudio 17.0.0 client for sink recovery and source-output checks.
 
 #include <jni.h>
 #include <dlfcn.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 #include <android/log.h>
@@ -123,13 +124,38 @@ static void *open_lib(const char *dir, const char *name) {
 
 #define SYM(api_ptr, lib, field, symname) \
     do { *(void **)(&(api_ptr)->field) = dlsym((lib), (symname)); \
-         if (!(api_ptr)->field) { LOGW("missing symbol %s", symname); dlclose(lib); return -3; } } while (0)
+         if (!(api_ptr)->field) { LOGW("missing symbol %s", symname); return -3; } } while (0)
 
 static int load_pa_api(const char *dir, pa_api *api) {
     memset(api, 0, sizeof(*api));
-    open_lib(dir, "libsndfile.so");
-    open_lib(dir, "libpulsecommon-13.0.so");
-    void *libpulse = open_lib(dir, "libpulse.so");
+    char conf[1024];
+    snprintf(conf, sizeof(conf), "%s/pasink_client.conf", dir);
+    FILE *f = fopen(conf, "w");
+    if (f) {
+        fprintf(f, "autospawn = no\nenable-shm = no\ncookie-file = %s/pasink_cookie\n", dir);
+        fclose(f);
+        setenv("PULSE_CLIENTCONFIG", conf, 1);
+    }
+
+    const char *names[] = {
+        "libc++_shared.so", "libcharset.so", "libiconv.so", "libltdl.so",
+        "libtermux-platform-ns.so", "libsndfile.so", "libpulsecommon-17.0.so", "libpulse.so"
+    };
+    const int count = (int) (sizeof(names) / sizeof(names[0]));
+    int done[8] = {0};
+    done[0] = dlopen("libc++_shared.so", RTLD_NOW | RTLD_NOLOAD) != NULL;
+    void *libpulse = NULL;
+    for (int pass = 0; pass < 3; pass++) {
+        for (int i = 0; i < count; i++) {
+            if (done[i]) continue;
+            void *h = open_lib(dir, names[i]);
+            if (h) {
+                done[i] = 1;
+                if (i == count - 1) libpulse = h;
+            }
+        }
+    }
+    if (!libpulse) libpulse = dlopen("libpulse.so", RTLD_NOW | RTLD_NOLOAD);
     if (!libpulse) return -2;
 
     SYM(api, libpulse, mainloop_new, "pa_threaded_mainloop_new");
@@ -264,7 +290,7 @@ Java_com_orion_emu_xenvironment_components_PulseAudioComponent_nativeRecreateSin
             snprintf(arg, sizeof(arg), "sink_name=%s", newsink);
 
         cl.op_idx = PA_INVALID_INDEX;
-        if (wait_op(&cl, cl.api.context_load_module(cl.ctx, "module-aaudio-sink", arg, client_index_cb, &cl)) < 0) {
+        if (wait_op(&cl, cl.api.context_load_module(cl.ctx, "module-oboe-sink", arg, client_index_cb, &cl)) < 0) {
             rc = -11;
         } else if (cl.op_idx == PA_INVALID_INDEX) {
             rc = -12;

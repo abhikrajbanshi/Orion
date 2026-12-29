@@ -12,7 +12,7 @@ class AudioConfigTest {
         val start = "FOO=bar BANNER_AUDIO_DIRECT_MIC=1"
         val withPulse = audioConfigToEnv(
             start,
-            AudioConfig(PRESET_LOW, perfMode = 1, adaptive = true, bufferFrames = 0, maxBufferFrames = 0, latencyMsec = 40),
+            AudioConfig(PRESET_LOW, perfMode = 1, adaptive = true, bufferFrames = 0, maxBufferFrames = 0, latencyMsec = 40, oboeApi = 1),
             "pulseaudio",
         )
         val withBoth = audioConfigToEnv(
@@ -27,6 +27,7 @@ class AudioConfigTest {
         val pulse = audioConfigFromEnv(withBoth, "pulseaudio")
         assertEquals(PRESET_LOW, pulse.preset)
         assertEquals(40, pulse.latencyMsec)
+        assertEquals(1, pulse.oboeApi)
 
         val direct = audioConfigFromEnv(withBoth, "directaudio")
         assertEquals(PRESET_CUSTOM, direct.preset)

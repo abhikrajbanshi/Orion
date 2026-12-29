@@ -14,6 +14,7 @@ data class AudioConfig(
     val bufferFrames: Int = 0,      // 0 = auto
     val maxBufferFrames: Int = 0,   // 0 = device capacity
     val latencyMsec: Int = 100,     // guest winepulse buffer (Pulse) or DirectAudio target ms
+    val oboeApi: Int = 0,           // PulseAudio 17.0.0 Oboe backend: 0=AAudio, 1=OpenSL ES
 )
 
 const val PRESET_AUTO = "auto"
@@ -30,7 +31,7 @@ private const val DIRECT_MIC_ENV_ON = "$DIRECT_MIC_ENV_KEY=1"
 fun isDirectMicEnabledInEnv(env: String?): Boolean =
     env != null && env.split(" ").any { it == DIRECT_MIC_ENV_ON }
 
-val AUDIO_COG_KEYS = setOf("PRESET", "PERF", "ADAPTIVE", "LAT", "BF", "MBF")
+val AUDIO_COG_KEYS = setOf("PRESET", "PERF", "ADAPTIVE", "LAT", "BF", "MBF", "API")
 
 data class AudioPreset(
     val id: String,
@@ -132,6 +133,7 @@ fun audioConfigToEnv(existingEnv: String, c: AudioConfig, driverId: String): Str
     )
     if (c.bufferFrames > 0) add.add("${pfx}BF=${c.bufferFrames}")
     if (c.maxBufferFrames > 0) add.add("${pfx}MBF=${c.maxBufferFrames}")
+    if (driverId == "pulseaudio") add.add("${pfx}API=${c.oboeApi}")
     return (keep + add).joinToString(" ")
 }
 
@@ -162,6 +164,7 @@ fun audioConfigFromEnv(env: String, driverId: String = ""): AudioConfig {
         bufferFrames = m["${pfx}BF"]?.toIntOrNull() ?: 0,
         maxBufferFrames = m["${pfx}MBF"]?.toIntOrNull() ?: 0,
         latencyMsec = m["${pfx}LAT"]?.toIntOrNull() ?: defaultLatencyMsec(driverId),
+        oboeApi = m["${pfx}API"]?.toIntOrNull()?.coerceIn(0, 1) ?: 0,
     )
 }
 
@@ -176,6 +179,7 @@ fun loadAudioConfig(ctx: Context, driverId: String): AudioConfig {
         bufferFrames = p.getInt("buffer_frames", 0),
         maxBufferFrames = p.getInt("max_buffer_frames", 0),
         latencyMsec = p.getInt("latency_msec", defaultLatencyMsec(driverId)),
+        oboeApi = p.getInt("oboe_api", 0).coerceIn(0, 1),
     )
 }
 
@@ -187,6 +191,7 @@ fun saveAudioConfig(ctx: Context, driverId: String, c: AudioConfig) {
         .putInt("buffer_frames", c.bufferFrames)
         .putInt("max_buffer_frames", c.maxBufferFrames)
         .putInt("latency_msec", c.latencyMsec)
+        .putInt("oboe_api", c.oboeApi.coerceIn(0, 1))
         .apply()
 }
 

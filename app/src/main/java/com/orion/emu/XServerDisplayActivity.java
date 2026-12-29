@@ -2190,12 +2190,16 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
             environment.addComponent(new ALSAComponent(this, imageFs));
         } else if (audioDriver.equals("pulseaudio")) {
             com.orion.emu.library.AudioConfigKt.seedAudioPrefsFromEnv(this, "pulseaudio", envVars.toString());
+            com.orion.emu.library.AudioConfig pulseCfg = com.orion.emu.library.AudioConfigKt.loadAudioConfig(this, "pulseaudio");
             boolean micEnabled = !getIntent().getBooleanExtra("mic_off", false)
                     && isMicrophoneEnabledForLaunch(envVars.toString())
                     && MicrophoneComponent.allowed(this);
             envVars.put("PULSE_SERVER", rootPath + UnixSocketConfig.PULSE_SERVER_PATH);
+            if (!envVars.has("PULSEAUDIO_API")) {
+                envVars.put("PULSEAUDIO_API", String.valueOf(pulseCfg.getOboeApi()));
+            }
             if (!envVars.has("PULSE_LATENCY_MSEC")) {
-                int lat = com.orion.emu.library.AudioConfigKt.loadAudioConfig(this, "pulseaudio").getLatencyMsec();
+                int lat = pulseCfg.getLatencyMsec();
                 if (lat > 0) envVars.put("PULSE_LATENCY_MSEC", String.valueOf(lat));
             }
             File micPipe = micEnabled ? new File(getFilesDir(), "pulseaudio/microphone.pipe") : null;

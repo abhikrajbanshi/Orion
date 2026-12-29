@@ -1,6 +1,6 @@
 // In-game recording, sound: reads what the game plays from PulseAudio's monitor of the output, as raw 48 kHz 16-bit stereo.
-// Bannerlator's PulseAudio 13.0 pack ships libpulse.so + libpulsecommon-13.0.so (without libpulse-simple.so or pacat),
-// so the app loads libpulse.so at run time and streams from the active sink monitor via pa_threaded_mainloop + pa_stream.
+// The pulseaudio pack has the client libraries (libpulse-simple and what it needs) but no module-pipe-sink / module-loopback, and no pacat,
+// so the app talks to the running PulseAudio itself, through those libraries. They are loaded at run time, by path, so nothing is linked.
 #include <jni.h>
 #include <android/log.h>
 #include <dlfcn.h>
@@ -13,12 +13,9 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
-#include <algorithm>
 #include <atomic>
-#include <condition_variable>
 #include <mutex>
 #include <string>
-#include <vector>
 
 #define TAG "PulseTap"
 
@@ -26,64 +23,27 @@ namespace {
 struct SampleSpec { int format; uint32_t rate; uint8_t channels; };                 // pa_sample_spec
 struct BufferAttr { uint32_t maxlength, tlength, prebuf, minreq, fragsize; };        // pa_buffer_attr
 
-enum { PA_CONTEXT_READY = 4, PA_CONTEXT_FAILED = 5, PA_CONTEXT_TERMINATED = 6 };
-enum { PA_STREAM_READY = 2, PA_STREAM_FAILED = 3, PA_STREAM_TERMINATED = 4 };
-enum { PA_STREAM_ADJUST_LATENCY = 0x2000U };
-
-typedef void (*PaContextNotifyCb)(void *c, void *userdata);
-typedef void (*PaStreamNotifyCb)(void *s, void *userdata);
-typedef void (*PaStreamRequestCb)(void *s, size_t nbytes, void *userdata);
-
-struct PaApi {
-    void *(*mainloopNew)();
-    int (*mainloopStart)(void *m);
-    void (*mainloopStop)(void *m);
-    void (*mainloopFree)(void *m);
-    void (*mainloopLock)(void *m);
-    void (*mainloopUnlock)(void *m);
-    void (*mainloopWait)(void *m);
-    void (*mainloopSignal)(void *m, int waitForAccept);
-    void *(*mainloopGetApi)(void *m);
-
-    void *(*contextNew)(void *api, const char *name);
-    int (*contextConnect)(void *c, const char *server, int flags, const void *api);
-    void (*contextDisconnect)(void *c);
-    void (*contextUnref)(void *c);
-    void (*contextSetStateCallback)(void *c, PaContextNotifyCb cb, void *userdata);
-    int (*contextGetState)(void *c);
-    int (*contextErrno)(void *c);
-
-    void *(*streamNew)(void *c, const char *name, const SampleSpec *ss, const void *map);
-    int (*streamConnectRecord)(void *s, const char *dev, const BufferAttr *attr, unsigned int flags);
-    int (*streamDisconnect)(void *s);
-    void (*streamUnref)(void *s);
-    void (*streamSetStateCallback)(void *s, PaStreamNotifyCb cb, void *userdata);
-    void (*streamSetReadCallback)(void *s, PaStreamRequestCb cb, void *userdata);
-    int (*streamGetState)(void *s);
-    int (*streamPeek)(void *s, const void **data, size_t *nbytes);
-    int (*streamDrop)(void *s);
-
-    const char *(*strError)(int error);
-};
+typedef void *(*SimpleNew)(const char *server, const char *name, int dir, const char *dev, const char *stream,
+                           const SampleSpec *spec, const void *map, const BufferAttr *attr, int *error);
+typedef int (*SimpleRead)(void *simple, void *data, size_t bytes, int *error);
+typedef void (*SimpleFree)(void *simple);
+typedef const char *(*StrError)(int error);
 
 std::mutex gLock;
 bool gLoaded = false;
-PaApi gPa{};
+SimpleNew pSimpleNew = nullptr;
+SimpleRead pSimpleRead = nullptr;
+SimpleFree pSimpleFree = nullptr;
+StrError pStrError = nullptr;
 std::string gError;
 
+// One open recording. The struct is never deleted (a few bytes per recording): a thread that is still inside pa_simple_read when the recording is
+// closed then never touches freed memory. Whoever is last out frees the pa_simple.
 struct Tap {
-    void *mainloop = nullptr;
-    void *ctx = nullptr;
-    void *stream = nullptr;
-    bool mainloopStarted = false;
-
-    std::mutex qMutex;
-    std::condition_variable qCv;
-    std::vector<uint8_t> queue;
-    bool closing = false;
-    bool ended = false;
+    std::mutex m;
+    void *simple = nullptr;
     bool inRead = false;
-    bool freeOnExit = false;
+    bool closing = false;
 };
 
 void setError(const std::string &text) {
@@ -104,142 +64,44 @@ bool loadLibraries(const std::string &dir) {
     std::lock_guard<std::mutex> g(gLock);
     if (gLoaded) return true;
 
-    const char *names[] = {"libltdl.so", "libsndfile.so", "libpulsecommon-13.0.so", "libpulse.so"};
-    void *pulseHandle = nullptr;
+    // libc++_shared.so: the app's own copy is used when it has one (the libraries find it by name); otherwise the pack's
+    const char *names[] = {"libc++_shared.so", "libcharset.so", "libiconv.so", "libltdl.so", "libtermux-platform-ns.so", "libsndfile.so",
+                           "libpulsecommon-17.0.so", "libpulse.so", "libpulse-simple.so"};
+    const int count = sizeof(names) / sizeof(names[0]);
+    bool done[count] = {};
+    done[0] = dlopen("libc++_shared.so", RTLD_NOW | RTLD_NOLOAD) != nullptr;
+    void *simpleHandle = nullptr;
     std::string lastError;
-    for (const char *name : names) {
-        std::string path = dir + "/" + name;
-        void *h = dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL);
-        if (h) {
-            if (strcmp(name, "libpulse.so") == 0) pulseHandle = h;
-        } else {
-            const char *e = dlerror();
-            lastError = std::string(name) + ": " + (e ? e : "?");
+    for (int pass = 0; pass < 3; pass++) {                  // a library that needs another one that comes later in the list works on the next pass
+        for (int i = 0; i < count; i++) {
+            if (done[i]) continue;
+            std::string path = dir + "/" + names[i];
+            void *h = dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL);
+            if (h) {
+                done[i] = true;
+                if (i == count - 1) simpleHandle = h;
+            } else {
+                const char *e = dlerror();
+                lastError = std::string(names[i]) + ": " + (e ? e : "?");
+            }
         }
     }
-    if (!pulseHandle) {
-        gError = "could not load libpulse.so: " + lastError;
+    if (!simpleHandle) {
+        gError = "could not load libpulse-simple: " + lastError;
         __android_log_print(ANDROID_LOG_WARN, TAG, "%s", gError.c_str());
         return false;
     }
-
-    auto loadSym = [&](auto &dst, const char *sym) -> bool {
-        dst = reinterpret_cast<std::decay_t<decltype(dst)>>(dlsym(pulseHandle, sym));
-        if (!dst) {
-            gError = std::string("libpulse.so missing symbol ") + sym;
-            __android_log_print(ANDROID_LOG_WARN, TAG, "%s", gError.c_str());
-            return false;
-        }
-        return true;
-    };
-
-    if (!loadSym(gPa.mainloopNew, "pa_threaded_mainloop_new") ||
-        !loadSym(gPa.mainloopStart, "pa_threaded_mainloop_start") ||
-        !loadSym(gPa.mainloopStop, "pa_threaded_mainloop_stop") ||
-        !loadSym(gPa.mainloopFree, "pa_threaded_mainloop_free") ||
-        !loadSym(gPa.mainloopLock, "pa_threaded_mainloop_lock") ||
-        !loadSym(gPa.mainloopUnlock, "pa_threaded_mainloop_unlock") ||
-        !loadSym(gPa.mainloopWait, "pa_threaded_mainloop_wait") ||
-        !loadSym(gPa.mainloopSignal, "pa_threaded_mainloop_signal") ||
-        !loadSym(gPa.mainloopGetApi, "pa_threaded_mainloop_get_api") ||
-        !loadSym(gPa.contextNew, "pa_context_new") ||
-        !loadSym(gPa.contextConnect, "pa_context_connect") ||
-        !loadSym(gPa.contextDisconnect, "pa_context_disconnect") ||
-        !loadSym(gPa.contextUnref, "pa_context_unref") ||
-        !loadSym(gPa.contextSetStateCallback, "pa_context_set_state_callback") ||
-        !loadSym(gPa.contextGetState, "pa_context_get_state") ||
-        !loadSym(gPa.contextErrno, "pa_context_errno") ||
-        !loadSym(gPa.streamNew, "pa_stream_new") ||
-        !loadSym(gPa.streamConnectRecord, "pa_stream_connect_record") ||
-        !loadSym(gPa.streamDisconnect, "pa_stream_disconnect") ||
-        !loadSym(gPa.streamUnref, "pa_stream_unref") ||
-        !loadSym(gPa.streamSetStateCallback, "pa_stream_set_state_callback") ||
-        !loadSym(gPa.streamSetReadCallback, "pa_stream_set_read_callback") ||
-        !loadSym(gPa.streamGetState, "pa_stream_get_state") ||
-        !loadSym(gPa.streamPeek, "pa_stream_peek") ||
-        !loadSym(gPa.streamDrop, "pa_stream_drop") ||
-        !loadSym(gPa.strError, "pa_strerror")) {
+    pSimpleNew = (SimpleNew) dlsym(simpleHandle, "pa_simple_new");
+    pSimpleRead = (SimpleRead) dlsym(simpleHandle, "pa_simple_read");
+    pSimpleFree = (SimpleFree) dlsym(simpleHandle, "pa_simple_free");
+    void *pulse = dlopen((dir + "/libpulse.so").c_str(), RTLD_NOW | RTLD_NOLOAD);
+    pStrError = pulse ? (StrError) dlsym(pulse, "pa_strerror") : nullptr;
+    if (!pSimpleNew || !pSimpleRead || !pSimpleFree) {
+        gError = "libpulse-simple has no pa_simple_new / pa_simple_read / pa_simple_free";
         return false;
     }
-
     gLoaded = true;
     return true;
-}
-
-void contextStateCb(void *c, void *userdata) {
-    auto *tap = static_cast<Tap *>(userdata);
-    int st = gPa.contextGetState(c);
-    if (st == PA_CONTEXT_FAILED || st == PA_CONTEXT_TERMINATED) {
-        std::lock_guard<std::mutex> g(tap->qMutex);
-        tap->ended = true;
-        tap->qCv.notify_all();
-    }
-    gPa.mainloopSignal(tap->mainloop, 0);
-}
-
-void streamStateCb(void *s, void *userdata) {
-    auto *tap = static_cast<Tap *>(userdata);
-    int st = gPa.streamGetState(s);
-    if (st == PA_STREAM_FAILED || st == PA_STREAM_TERMINATED) {
-        std::lock_guard<std::mutex> g(tap->qMutex);
-        tap->ended = true;
-        tap->qCv.notify_all();
-    }
-    gPa.mainloopSignal(tap->mainloop, 0);
-}
-
-void streamReadCb(void *s, size_t, void *userdata) {
-    auto *tap = static_cast<Tap *>(userdata);
-    const void *data = nullptr;
-    size_t nbytes = 0;
-    while (gPa.streamPeek(s, &data, &nbytes) == 0 && nbytes > 0) {
-        if (data != nullptr) {
-            const auto *bytes = static_cast<const uint8_t *>(data);
-            std::lock_guard<std::mutex> g(tap->qMutex);
-            if (!tap->closing) {
-                constexpr size_t kMaxQueueBytes = 1 << 16;
-                if (nbytes >= kMaxQueueBytes) {
-                    size_t keep = kMaxQueueBytes & ~size_t(3);
-                    tap->queue.assign(bytes + (nbytes - keep), bytes + nbytes);
-                } else {
-                    if (tap->queue.size() + nbytes > kMaxQueueBytes) {
-                        size_t drop = ((tap->queue.size() + nbytes - kMaxQueueBytes) + 3) & ~size_t(3);
-                        drop = std::min(drop, tap->queue.size());
-                        tap->queue.erase(tap->queue.begin(), tap->queue.begin() + static_cast<ptrdiff_t>(drop));
-                    }
-                    tap->queue.insert(tap->queue.end(), bytes, bytes + nbytes);
-                }
-                tap->qCv.notify_all();
-            }
-        }
-        gPa.streamDrop(s);
-    }
-}
-
-void teardownTapPulse(Tap *tap) {
-    if (tap->mainloop) {
-        if (tap->mainloopStarted) gPa.mainloopLock(tap->mainloop);
-        if (tap->stream) {
-            gPa.streamSetReadCallback(tap->stream, nullptr, nullptr);
-            gPa.streamSetStateCallback(tap->stream, nullptr, nullptr);
-            gPa.streamDisconnect(tap->stream);
-            gPa.streamUnref(tap->stream);
-            tap->stream = nullptr;
-        }
-        if (tap->ctx) {
-            gPa.contextSetStateCallback(tap->ctx, nullptr, nullptr);
-            gPa.contextDisconnect(tap->ctx);
-            gPa.contextUnref(tap->ctx);
-            tap->ctx = nullptr;
-        }
-        if (tap->mainloopStarted) {
-            gPa.mainloopUnlock(tap->mainloop);
-            gPa.mainloopStop(tap->mainloop);
-            tap->mainloopStarted = false;
-        }
-        gPa.mainloopFree(tap->mainloop);
-        tap->mainloop = nullptr;
-    }
 }
 }  // namespace
 
@@ -248,6 +110,7 @@ Java_com_orion_emu_xenvironment_components_PulseAudioComponent_nativeOpenTap(JNI
     std::string dir = toString(env, jdir), server = toString(env, jserver), device = toString(env, jdevice);
     if (!loadLibraries(dir)) return 0;
 
+    // the client: no auto-start of a PulseAudio of its own, no shared memory (the server runs with it off), a cookie file we can write
     std::string conf = dir + "/rec_client.conf";
     if (FILE *f = fopen(conf.c_str(), "w")) {
         fprintf(f, "autospawn = no\nenable-shm = no\ncookie-file = %s/rec_cookie\n", dir.c_str());
@@ -255,151 +118,71 @@ Java_com_orion_emu_xenvironment_components_PulseAudioComponent_nativeOpenTap(JNI
     }
     setenv("PULSE_CLIENTCONFIG", conf.c_str(), 1);
 
-    auto *tap = new Tap();
-    tap->mainloop = gPa.mainloopNew();
-    if (!tap->mainloop || gPa.mainloopStart(tap->mainloop) < 0) {
-        setError("pa_threaded_mainloop_start failed");
-        teardownTapPulse(tap);
-        delete tap;
-        return 0;
-    }
-    tap->mainloopStarted = true;
-    gPa.mainloopLock(tap->mainloop);
-
-    tap->ctx = gPa.contextNew(gPa.mainloopGetApi(tap->mainloop), "Orion recorder");
-    if (!tap->ctx) {
-        setError("pa_context_new failed");
-        gPa.mainloopUnlock(tap->mainloop);
-        teardownTapPulse(tap);
-        delete tap;
-        return 0;
-    }
-
-    gPa.contextSetStateCallback(tap->ctx, contextStateCb, tap);
-    if (gPa.contextConnect(tap->ctx, server.c_str(), 0, nullptr) < 0) {
-        int err = gPa.contextErrno(tap->ctx);
-        setError(std::string("pa_context_connect failed: ") + gPa.strError(err));
-        gPa.mainloopUnlock(tap->mainloop);
-        teardownTapPulse(tap);
-        delete tap;
-        return 0;
-    }
-
-    while (true) {
-        int st = gPa.contextGetState(tap->ctx);
-        if (st == PA_CONTEXT_READY) break;
-        if (st == PA_CONTEXT_FAILED || st == PA_CONTEXT_TERMINATED) {
-            int err = gPa.contextErrno(tap->ctx);
-            setError(std::string("PulseAudio context failed: ") + gPa.strError(err));
-            gPa.mainloopUnlock(tap->mainloop);
-            teardownTapPulse(tap);
-            delete tap;
-            return 0;
-        }
-        gPa.mainloopWait(tap->mainloop);
-    }
-
     SampleSpec spec = {3 /* PA_SAMPLE_S16LE */, 48000, 2};
-    tap->stream = gPa.streamNew(tap->ctx, "game sound", &spec, nullptr);
-    if (!tap->stream) {
-        int err = gPa.contextErrno(tap->ctx);
-        setError(std::string("pa_stream_new failed: ") + gPa.strError(err));
-        gPa.mainloopUnlock(tap->mainloop);
-        teardownTapPulse(tap);
-        delete tap;
-        return 0;
-    }
-
-    gPa.streamSetStateCallback(tap->stream, streamStateCb, tap);
-    gPa.streamSetReadCallback(tap->stream, streamReadCb, tap);
-
     BufferAttr attr;
-    attr.maxlength = attr.tlength = attr.prebuf = attr.minreq = static_cast<uint32_t>(-1);
-    attr.fragsize = 4096;  // 1024 frames: ~21 ms per fragment
-    if (gPa.streamConnectRecord(tap->stream, device.c_str(), &attr, PA_STREAM_ADJUST_LATENCY) < 0) {
-        int err = gPa.contextErrno(tap->ctx);
-        setError(std::string("pa_stream_connect_record(") + device + ") failed: " + gPa.strError(err));
-        gPa.mainloopUnlock(tap->mainloop);
-        teardownTapPulse(tap);
-        delete tap;
+    attr.maxlength = attr.tlength = attr.prebuf = attr.minreq = (uint32_t) -1;     // the server's choice
+    attr.fragsize = 4096;                                                           // 1024 frames: about 21 ms a read
+    int error = 0;
+    void *simple = pSimpleNew(server.c_str(), "Orion recorder", 2 /* PA_STREAM_RECORD */, device.c_str(), "game sound", &spec, nullptr, &attr, &error);
+    if (!simple) {
+        setError(std::string("pa_simple_new(") + device + ") failed: " + (pStrError ? pStrError(error) : "error " + std::to_string(error)));
         return 0;
     }
-
-    while (true) {
-        int st = gPa.streamGetState(tap->stream);
-        if (st == PA_STREAM_READY) break;
-        if (st == PA_STREAM_FAILED || st == PA_STREAM_TERMINATED) {
-            int err = gPa.contextErrno(tap->ctx);
-            setError(std::string("record stream(") + device + ") failed: " + gPa.strError(err));
-            gPa.mainloopUnlock(tap->mainloop);
-            teardownTapPulse(tap);
-            delete tap;
-            return 0;
-        }
-        gPa.mainloopWait(tap->mainloop);
-    }
-
-    gPa.mainloopUnlock(tap->mainloop);
-    return reinterpret_cast<jlong>(tap);
+    Tap *tap = new Tap();
+    tap->simple = simple;
+    return (jlong) (intptr_t) tap;
 }
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_orion_emu_xenvironment_components_PulseAudioComponent_nativeReadTap(JNIEnv *env, jclass, jlong handle, jbyteArray buffer, jint length) {
-    auto *tap = reinterpret_cast<Tap *>(handle);
-    if (!tap || length <= 0) return -1;
+    Tap *tap = (Tap *) (intptr_t) handle;
+    if (!tap) return -1;
     uint8_t chunk[8192];
-    int maxRead = std::min<int>(length, sizeof(chunk)) & ~3;
-    if (maxRead <= 0) return -1;
-
-    int copyLen = -1;
-    bool shouldDelete = false;
+    if (length > (jint) sizeof(chunk)) length = (jint) sizeof(chunk);
+    void *simple;
     {
-        std::unique_lock<std::mutex> lock(tap->qMutex);
-        if (tap->closing) {
-            return -1;
-        }
+        std::lock_guard<std::mutex> g(tap->m);
+        if (tap->closing || !tap->simple) return -1;
         tap->inRead = true;
-        tap->qCv.wait(lock, [&] {
-            return tap->closing || tap->ended || tap->queue.size() >= 4;
-        });
-
-        if (!tap->closing && tap->queue.size() >= 4) {
-            copyLen = static_cast<int>(std::min<size_t>(tap->queue.size(), static_cast<size_t>(maxRead)) & ~size_t(3));
-            memcpy(chunk, tap->queue.data(), static_cast<size_t>(copyLen));
-            tap->queue.erase(tap->queue.begin(), tap->queue.begin() + copyLen);
-        } else if (tap->ended && !tap->closing) {
-            setError("PulseAudio monitor stream ended");
-        }
-        tap->inRead = false;
-        if (tap->freeOnExit) shouldDelete = true;
+        simple = tap->simple;
     }
-
-    if (shouldDelete) {
-        delete tap;
+    int error = 0;
+    int result = pSimpleRead(simple, chunk, (size_t) length, &error);       // blocks until a fragment is there
+    bool free_it = false;
+    {
+        std::lock_guard<std::mutex> g(tap->m);
+        tap->inRead = false;
+        if (tap->closing && tap->simple) {                                    // closed while we were reading: we are last out
+            tap->simple = nullptr;
+            free_it = true;
+        }
+    }
+    if (free_it) {
+        pSimpleFree(simple);
         return -1;
     }
-    if (copyLen <= 0) return -1;
-    env->SetByteArrayRegion(buffer, 0, copyLen, reinterpret_cast<const jbyte *>(chunk));
-    return copyLen;
+    if (result < 0) {
+        setError(std::string("pa_simple_read failed: ") + (pStrError ? pStrError(error) : "error " + std::to_string(error)));
+        return -1;
+    }
+    env->SetByteArrayRegion(buffer, 0, length, (const jbyte *) chunk);
+    return length;
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_orion_emu_xenvironment_components_PulseAudioComponent_nativeCloseTap(JNIEnv *, jclass, jlong handle) {
-    auto *tap = reinterpret_cast<Tap *>(handle);
+    Tap *tap = (Tap *) (intptr_t) handle;
     if (!tap) return;
+    void *simple = nullptr;
     {
-        std::lock_guard<std::mutex> lock(tap->qMutex);
+        std::lock_guard<std::mutex> g(tap->m);
         tap->closing = true;
-        tap->qCv.notify_all();
+        if (!tap->inRead) {                                                   // nobody is reading: free it here
+            simple = tap->simple;
+            tap->simple = nullptr;
+        }                                                                     // else the reader frees it when its read returns
     }
-    teardownTapPulse(tap);
-    bool shouldDelete = false;
-    {
-        std::lock_guard<std::mutex> lock(tap->qMutex);
-        if (!tap->inRead) shouldDelete = true;
-        else tap->freeOnExit = true;
-    }
-    if (shouldDelete) delete tap;
+    if (simple) pSimpleFree(simple);
 }
 
 extern "C" JNIEXPORT jstring JNICALL

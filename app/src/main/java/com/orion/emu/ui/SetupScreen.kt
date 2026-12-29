@@ -750,7 +750,7 @@ private fun SetupEditor.SoundSection(model: LibraryViewModel, host: Host) {
             "Sound system", O.audio, values("directaudio" to "DirectAudio", "pulseaudio" to "PulseAudio", "alsa" to "ALSA"),
             notes = mapOf(
                 "directaudio" to "Plays through AAudio",
-                "pulseaudio" to "Recommended · Adaptive PulseAudio 13.0",
+                "pulseaudio" to "Recommended · PulseAudio 17.0.0 (Oboe)",
                 "alsa" to "Ends games on some phones",
             ),
             icon = Icons.Speaker,
@@ -778,7 +778,7 @@ private fun SetupEditor.SoundSection(model: LibraryViewModel, host: Host) {
             val cfg = com.orion.emu.library.audioConfigFromEnv(effectiveVars, "pulseaudio")
             SettingRow(
                 "Audio tuning",
-                detail = "Presets and adaptive AAudio buffer size for PulseAudio",
+                detail = "Oboe backend and guest buffer latency for PulseAudio 17.0.0",
                 value = com.orion.emu.library.audioPresetLabel(cfg.preset),
                 own = if (ownOverride) ({ set(O.variables, com.orion.emu.library.clearAudioConfigFromEnv(ownVars, "pulseaudio")) }) else null,
                 onClick = {

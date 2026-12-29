@@ -475,7 +475,7 @@ private val CREDITS = listOf(
     "Orion FG, built on ZeroFG" to "Frame generation: the frames between the game's own · ZeroFG by hy300leosquizz and contributors · Apache-2.0 or GPL-2.0-or-later, used under Apache-2.0; changed for Orion (Orion FG: half-precision shaders, cost tiers and pacing for Mali and Adreno)",
     "LSFG Native, WFG & Win-FG Native (Bannerlator)" to "Additional frame-generation engines ported from The412Banner/Bannerlator: LSFG Native (GPL-3.0-or-later, lsfg-vk & Eden Emulator Project, DXVK DXBC translator under zlib; uses user's own Lossless.dll), WFG (MIT, qwertypower / DEVAR Entertainment LLC, based on OpenCV DISOpticalFlow), Win-FG Native (MIT / AMD FidelityFX Optical Flow)",
     "Snapdragon GSR and AMD FSR" to "Screen upscaling and sharpening · BSD-3-Clause and MIT",
-    "PulseAudio 13.0 & DirectAudio (Bannerlator)" to "Sound · PulseAudio 13.0 with module-aaudio-sink & pasink (LGPL-2.1 or later) and DirectAudio (Wine AAudio driver)",
+    "PulseAudio 17.0.0 and Oboe" to "Sound · LGPL-2.1 or later and Apache-2.0",
     "SONiVOX EAS wavetable" to "MIDI instruments, © 1993 Sonic Network, Inc. · CC BY 3.0",
     "OpenXR SDK and Vulkan validation layer" to "The Khronos Group · Apache-2.0",
     "Inter" to "Typeface · SIL Open Font License 1.1",

@@ -5,7 +5,6 @@ import android.content.SharedPreferences;
 import android.os.Process;
 import android.util.Log;
 
-import com.orion.emu.core.AppUtils;
 import com.orion.emu.core.EnvVars;
 import com.orion.emu.core.FileUtils;
 import com.orion.emu.core.ProcessHelper;
@@ -19,27 +18,18 @@ import com.orion.emu.widget.GameRecorder;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URL;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Hosts Bannerlator's PulseAudio 13.0 daemon with adaptive AAudio sink, live sink recovery via
+ * Hosts PulseAudio 17.0.0 daemon with Oboe sink (AAudio / OpenSL ES), live sink recovery via
  * pasink, optional on-demand microphone capture via module-pipe-source, and monitor tap for
  * in-game recording.
  */
 public class PulseAudioComponent extends EnvironmentComponent implements GameRecorder.AudioTap {
     private static final String TAG = "PulseAudioComponent";
     private static final String PREFS_NAME = "banner_audio_pulseaudio";
-    private static final String DEFAULT_SINK = "AAudioSink";
-    private static final String[] PACKAGED_LIBS = {
-        "libltdl.so", "libpulseaudio.so", "libpulse.so",
-        "libpulsecommon-13.0.so", "libpulsecore-13.0.so", "libsndfile.so"
-    };
+    private static final String DEFAULT_SINK = "OboeSink";
     private final UnixSocketConfig socketConfig;
     private final Context context;
     private final EnvVars envVars;
@@ -81,23 +71,19 @@ public class PulseAudioComponent extends EnvironmentComponent implements GameRec
         return "unix:" + socketConfig.path;
     }
 
-    private String resolveSinkArgs() {
+    private String resolveApi() {
+        String envApi = this.envVars.get("PULSEAUDIO_API");
+        if (!envApi.isEmpty()) return envApi;
         try {
             SharedPreferences p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            int perf = p.getInt("perf_mode", 1);
-            boolean adaptive = p.getBoolean("adaptive", true);
-            int bf = p.getInt("buffer_frames", 0);
-            int mbf = p.getInt("max_buffer_frames", 0);
-            StringBuilder sb = new StringBuilder();
-            sb.append("performance_mode=").append(perf).append(" adaptive=").append(adaptive ? 1 : 0);
-            if (bf > 0) sb.append(" buffer_frames=").append(bf);
-            if (mbf > 0) sb.append(" max_buffer_frames=").append(mbf);
-            // module-aaudio-sink defaults to 0.0 volume unless volume=1.0 is passed explicitly
-            sb.append(" volume=1.0");
-            return sb.toString();
+            return String.valueOf(p.getInt("oboe_api", 0));
         } catch (Throwable t) {
-            return "performance_mode=1 adaptive=1 volume=1.0";
+            return "0";
         }
+    }
+
+    private String resolveSinkArgs() {
+        return "api=" + resolveApi();
     }
 
     /** Whether a program of the game is recording from the microphone right now. */
@@ -106,11 +92,13 @@ public class PulseAudioComponent extends EnvironmentComponent implements GameRec
             if (pid == -1) return false;
         }
         try {
-            return nativeHasSourceOutputs(pulseDir().getAbsolutePath(), pulseServer()) > 0;
+            int rc = nativeHasSourceOutputs(pulseDir().getAbsolutePath(), pulseServer());
+            if (rc >= 0) return rc > 0;
         } catch (Throwable t) {
-            Log.w(TAG, "cannot ask PulseAudio about recording: " + t.getMessage());
-            return false;
+            Log.w(TAG, "pasink source-output query failed, falling back to pactl: " + t.getMessage());
         }
+        String out = pactl("list", "short", "source-outputs");
+        return out != null && !out.trim().isEmpty();
     }
 
     // ---- in-game recording: the game's sound. The pulseaudio pack has no module-pipe-sink / module-loopback and no pacat, so the app reads the
@@ -209,8 +197,42 @@ public class PulseAudioComponent extends EnvironmentComponent implements GameRec
         }
     }
 
-    /** What the game plays comes out of the active AAudio sink monitor (AAudioSink.monitor or recoverN.monitor). */
+    /** pactl against this PulseAudio: its output on success, null on failure. */
+    private String pactl(String... args) {
+        File dir = pulseDir();
+        List<String> command = new ArrayList<>();
+        command.add(new File(dir, "pactl").getAbsolutePath());
+        command.add("--server=" + pulseServer());
+        command.addAll(java.util.Arrays.asList(args));
+        ProcessBuilder builder = new ProcessBuilder(command);
+        builder.environment().put("LD_LIBRARY_PATH", new File(dir, "modules") + ":" + dir);
+        builder.environment().put("HOME", dir.getAbsolutePath());
+        java.lang.Process process = null;
+        try {
+            process = builder.start();
+            java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(process.getInputStream()));
+            StringBuilder out = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) out.append(line).append('\n');
+            if (!process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS) || process.exitValue() != 0) return null;
+            return out.toString();
+        } catch (IOException | InterruptedException e) {
+            Log.w(TAG, "pactl " + String.join(" ", args) + ": " + e.getMessage());
+            return null;
+        } finally {
+            if (process != null) process.destroy();
+        }
+    }
+
+    /** What the game plays comes out of the active Oboe sink monitor (OboeSink.monitor or recoverN.monitor). */
     private String findMonitorSource() {
+        String sources = pactl("list", "short", "sources");
+        if (sources != null) {
+            for (String row : sources.split("\n")) {
+                String[] columns = row.trim().split("\\s+");
+                if (columns.length >= 2 && columns[1].endsWith(".monitor")) return columns[1];
+            }
+        }
         return currentSinkName + ".monitor";
     }
 
@@ -324,31 +346,7 @@ public class PulseAudioComponent extends EnvironmentComponent implements GameRec
     private void extractFromAssets(File workingDir) {
         Log.d(TAG, "Extracting PulseAudio assets");
         FileUtils.clear(workingDir);
-        TarCompressorUtils.extractAsset(TarCompressorUtils.Type.ZSTD, context, "pulseaudio.tzst", workingDir);
-    }
-
-    private void copyFromLibraryDir(File dst) {
-        ClassLoader loader = PulseAudioComponent.class.getClassLoader();
-        File nativeDir = new File(context.getApplicationInfo().nativeLibraryDir);
-        for (String lib : PACKAGED_LIBS) {
-            Path target = Paths.get(dst.getAbsolutePath(), lib);
-            File nativeFile = new File(nativeDir, lib);
-            if (nativeFile.isFile()) {
-                if (FileUtils.copy(nativeFile, target.toFile())) {
-                    FileUtils.chmod(target.toFile(), 0771);
-                }
-                continue;
-            }
-            String resource = "lib/arm64-v8a/" + lib;
-            URL url = loader != null ? loader.getResource(resource) : null;
-            if (url == null) continue;
-            try (InputStream is = url.openStream()) {
-                Files.copy(is, target, StandardCopyOption.REPLACE_EXISTING);
-                FileUtils.chmod(target.toFile(), 0771);
-            } catch (IOException e) {
-                throw new RuntimeException("Failed to unpack " + lib, e);
-            }
-        }
+        TarCompressorUtils.extractAndFix(TarCompressorUtils.Type.ZSTD, context, "pulseaudio.tzst", workingDir);
     }
 
     private int execPulseAudio() {
@@ -359,7 +357,7 @@ public class PulseAudioComponent extends EnvironmentComponent implements GameRec
         }
 
         File sumFile = new File(workingDir, ".pulseaudio.sha256sum");
-        byte[] sha256Sum = Sha256Util.calculateAsset(context, "pulseaudio.tzst");
+        byte[] sha256Sum = Sha256Util.calculate(context, "pulseaudio.tzst");
         byte[] oldSum = sumFile.exists() ? Sha256Util.readFromFile(sumFile) : null;
         if (oldSum == null || !Sha256Util.isEqual(oldSum, sha256Sum)) {
             extractFromAssets(workingDir);
@@ -373,7 +371,7 @@ public class PulseAudioComponent extends EnvironmentComponent implements GameRec
         File configFile = new File(workingDir, "default.pa");
         List<String> config = new ArrayList<>();
         config.add("load-module module-native-protocol-unix auth-anonymous=1 auth-cookie-enabled=0 socket=\"" + socketConfig.path + "\"");
-        config.add("load-module module-aaudio-sink " + resolveSinkArgs());
+        config.add("load-module module-oboe-sink " + resolveSinkArgs());
         config.add("set-default-sink " + DEFAULT_SINK);
         if (micPipe != null) {
             config.add("load-module module-pipe-source source_name=OrionMic file=\"" + micPipe.getAbsolutePath()
@@ -382,28 +380,23 @@ public class PulseAudioComponent extends EnvironmentComponent implements GameRec
         }
         FileUtils.writeString(configFile, String.join("\n", config));
 
-        String archName = AppUtils.getArchName();
-        File modulesDir = new File(workingDir, "modules/" + archName);
-        String systemLibPath = archName.equals("arm64") ? "/system/lib64" : "/system/lib";
+        File modulesDir = new File(workingDir, "modules");
 
         EnvVars daemonEnv = new EnvVars();
-        daemonEnv.put("LD_LIBRARY_PATH", systemLibPath + ":" + modulesDir + ":" + workingDir.getAbsolutePath());
+        daemonEnv.put("LD_LIBRARY_PATH", modulesDir + ":" + workingDir.getAbsolutePath());
         daemonEnv.put("HOME", workingDir.getAbsolutePath());
         daemonEnv.put("TMPDIR", environment.getImageFs().getTmpDir().getAbsolutePath());
         String latency = this.envVars.get("PULSE_LATENCY_MSEC");
         if (!latency.isEmpty()) daemonEnv.put("PULSE_LATENCY_MSEC", latency);
 
-        copyFromLibraryDir(workingDir);
-
-        String command = workingDir.getAbsolutePath() + "/libpulseaudio.so"
+        String command = workingDir.getAbsolutePath() + "/pulseaudio"
                 + " --system=false"
                 + " --disable-shm=true"
                 + " --fail=false"
                 + " -n --file=default.pa"
                 + " --daemonize=false"
                 + " --use-pid-file=false"
-                + " --exit-idle-time=-1"
-                + " --log-level=info --log-target=file:" + new File(workingDir, "pulse.log").getAbsolutePath();
+                + " --exit-idle-time=-1";
 
         return ProcessHelper.exec(command, daemonEnv.toStringArray(), workingDir);
     }

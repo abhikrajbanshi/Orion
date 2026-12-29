@@ -96,6 +96,8 @@ sealed interface Screen {
     data object Preferences : Screen
     /** Space on the phone and removable drives, and what Orion keeps there. */
     data object Storage : Screen
+    /** Local session diagnostics, crash/feature fault detection, and paste-ready log reports. */
+    data object LogManager : Screen
     /** One touch layout. */
     data class Layout(val id: Int) : Screen
     /** What one controller does under a layout. */

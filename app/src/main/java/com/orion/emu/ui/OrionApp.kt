@@ -198,6 +198,7 @@ fun OrionApp(model: LibraryViewModel, host: Host) {
                         Screen.Updates -> UpdatesScreen(model, host)
                         Screen.Preferences -> PreferencesScreen(model, host)
                         Screen.Storage -> StorageScreen(model)
+                        Screen.LogManager -> LogManagerScreen(model)
                         is Screen.Layout -> LayoutScreen(model, page.id)
                         is Screen.Controller -> ControllerScreen(model, page.layoutId, page.id, page.name)
                         is Screen.Presets -> PresetsScreen(model, host, page.emulator)

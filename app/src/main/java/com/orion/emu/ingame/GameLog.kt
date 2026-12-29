@@ -20,11 +20,12 @@ class LogLine(val time: String, val text: String)
  * Lines arrive on whatever thread reads a program's output; the page reads a copy.
  */
 class GameLog(context: Context, executable: String) : Callback<String> {
+    val logFile: File = file(context, executable)
     private val lock = Any()
     private val lines = ArrayDeque<LogLine>()
     private var copy: List<LogLine>? = emptyList()
     private var writer: BufferedWriter? = try {
-        BufferedWriter(FileWriter(file(context, executable)))
+        BufferedWriter(FileWriter(logFile))
     } catch (e: IOException) {
         null
     }

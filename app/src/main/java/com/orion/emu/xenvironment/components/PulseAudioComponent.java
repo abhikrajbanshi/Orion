@@ -389,6 +389,8 @@ public class PulseAudioComponent extends EnvironmentComponent implements GameRec
         String latency = this.envVars.get("PULSE_LATENCY_MSEC");
         if (!latency.isEmpty()) daemonEnv.put("PULSE_LATENCY_MSEC", latency);
 
+        File logFile = new File(workingDir, "pulse.log");
+        String logLevel = com.orion.emu.library.DiagnosticsStore.INSTANCE.getActiveDebugCapture() ? "info" : "warning";
         String command = workingDir.getAbsolutePath() + "/pulseaudio"
                 + " --system=false"
                 + " --disable-shm=true"
@@ -396,7 +398,9 @@ public class PulseAudioComponent extends EnvironmentComponent implements GameRec
                 + " -n --file=default.pa"
                 + " --daemonize=false"
                 + " --use-pid-file=false"
-                + " --exit-idle-time=-1";
+                + " --exit-idle-time=-1"
+                + " --log-level=" + logLevel
+                + " --log-target=file:" + logFile.getAbsolutePath();
 
         return ProcessHelper.exec(command, daemonEnv.toStringArray(), workingDir);
     }

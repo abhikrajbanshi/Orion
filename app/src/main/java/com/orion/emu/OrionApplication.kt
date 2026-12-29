@@ -21,6 +21,7 @@ class OrionApplication : Application(), ImageLoaderFactory {
         com.orion.emu.library.Downloader.load(this)
         instance = this
         Reports.install(this)
+        com.orion.emu.library.DiagnosticsStore.install(this)
         initializeAccent(this)
         initializeLook(this)
         initializeAppearance(this)

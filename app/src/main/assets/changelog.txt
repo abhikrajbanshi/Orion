@@ -4,6 +4,7 @@
 - PulseAudio 17.0.0: updated PulseAudio to 17.0.0 (Oboe AAudio/OpenSL ES sink, libpulse-simple recording tap, and pasink route recovery / suspend-resume)
 - Audio tuning & Microphone: kept Sound → Audio tuning presets (Auto / Smart, Low latency, Balanced, Stable, Custom, Oboe backend) and per-container/per-game Microphone toggle for PulseAudio
 - Frame Gen, Sync, Processor & Controls: kept LSFG Native, WFG, Win-FG Native, Display Sync, Box64EC, Force SSBS, Direct Controller, RAM Booster, and com.orion.mod package ID
+- Log Manager: added Settings → Log manager with automatic feature fault/crash detection, one-shot next-run debug capture, scrubbed paste-ready Markdown reports, and log file previews
 
 ## 1.0.0-beta.5
 - Package ID: changed Android applicationId to com.orion.mod so this build can be installed alongside com.orion.emu

@@ -4,6 +4,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.util.zip.ZipFile
+import kotlin.io.path.createTempDirectory
 
 class DiagnosticsAnalyzerTest {
 
@@ -84,5 +87,40 @@ class DiagnosticsAnalyzerTest {
             ),
         )
         assertTrue(cleanDirect.issues.isEmpty())
+    }
+
+    @Test
+    fun `writeLogsZip bundles all files created in orion logs and session diagnostics`() {
+        val root = createTempDirectory("diag_zip_test").toFile()
+        try {
+            val orionLogs = File(root, "orion_logs").apply { mkdirs() }
+            File(orionLogs, "re2_2026-12-29.txt").writeText("wine log line\n")
+            File(orionLogs, "dxvk_2026.log").writeText("dxvk line\n")
+            File(orionLogs, "nested/vkd3d.log").apply { parentFile.mkdirs(); writeText("vkd3d err\n") }
+
+            val sessions = File(root, "sessions").apply { mkdirs() }
+            val sDir = File(sessions, "20261229_214104_abc123").apply { mkdirs() }
+            File(sDir, "meta.json").writeText(
+                """{"id":"20261229_214104_abc123","game":"Resident Evil 2","container":"C1","status":"ok","startedAt":1700000000000,"features":{"audioDriver":"directaudio"}}""",
+            )
+            File(sDir, "wine.txt").writeText("0024:err:module failed\n")
+
+            val outZip = File(root, "exports/orion_logs.zip")
+            val res = DiagnosticsStore.writeLogsZip(sessions, orionLogs, outZip)
+            assertEquals(3, res.logFiles)
+            assertEquals(1, res.sessionCount)
+            assertTrue(outZip.isFile)
+
+            ZipFile(outZip).use { zf ->
+                val names = zf.entries().asSequence().map { it.name }.toSet()
+                assertTrue("orion_logs/re2_2026-12-29.txt" in names)
+                assertTrue("orion_logs/dxvk_2026.log" in names)
+                assertTrue("orion_logs/nested/vkd3d.log" in names)
+                assertTrue("diagnostics/20261229_214104_abc123/report.md" in names)
+                assertTrue("diagnostics/20261229_214104_abc123/wine.txt" in names)
+            }
+        } finally {
+            root.deleteRecursively()
+        }
     }
 }

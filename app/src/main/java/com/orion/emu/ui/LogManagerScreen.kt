@@ -1,10 +1,13 @@
 package com.orion.emu.ui
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -36,6 +39,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -51,7 +55,10 @@ import com.orion.emu.i18n.Text
 import com.orion.emu.ingame.GameLog
 import com.orion.emu.library.DiagnosticsAnalyzer
 import com.orion.emu.library.DiagnosticsStore
+import com.orion.emu.library.Game
 import com.orion.emu.library.Scrub
+import com.orion.emu.library.Setup
+import com.orion.emu.library.SetupChoices
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -91,6 +98,28 @@ private fun readTailLines(file: File, maxLines: Int = 250): List<String> = runCa
     file.readLines().takeLast(maxLines).map { Scrub.clean(it) }
 }.getOrDefault(emptyList())
 
+private fun shareLogsZipIntent(context: Context, result: DiagnosticsStore.ExportZipResult) {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.tileprovider", result.zipFile)
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "application/zip"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        putExtra(Intent.EXTRA_SUBJECT, result.zipFile.name)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    val chooser = Intent.createChooser(send, "Share Orion logs").apply {
+        if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    context.startActivity(chooser)
+}
+
+private fun sessionMatchesGame(record: DiagnosticsStore.SessionRecord, game: Game): Boolean {
+    if (record.game.equals(game.name, ignoreCase = true)) return true
+    val exeName = game.program?.name ?: return false
+    return record.features["game"]?.equals(exeName, ignoreCase = true) == true
+}
+
+private class GameSetupLoaded(val setup: Setup, val choices: SetupChoices)
+
 /**
  * Out-of-game diagnostics & log manager: inspects captured sessions, detects crashing or erroring
  * Orion subsystems/mods, and copies scrubbed Markdown reports to paste for debugging.
@@ -106,11 +135,13 @@ fun LogManagerScreen(model: LibraryViewModel) {
     var logFiles by remember { mutableStateOf<List<File>>(emptyList()) }
     var nextRunDebug by remember { mutableStateOf(DiagnosticsStore.isNextRunDebug(context)) }
     var selectedId by remember { mutableStateOf<String?>(null) }
+    var selectedGameId by remember { mutableStateOf<String?>(null) }
     var selectedInput by remember { mutableStateOf<DiagnosticsAnalyzer.AnalysisInput?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<DiagnosticsStore.SessionRecord?>(null) }
     var previewFile by remember { mutableStateOf<File?>(null) }
     var previewLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    var sharingZip by remember { mutableStateOf(false) }
     var category by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
     var note by remember { mutableStateOf<String?>(null) }
@@ -118,12 +149,56 @@ fun LogManagerScreen(model: LibraryViewModel) {
     LaunchedEffect(revision, model.storageRevision) {
         val loadedSessions = withContext(Dispatchers.IO) { DiagnosticsStore.listSessions(context) }
         val loadedFiles = withContext(Dispatchers.IO) {
-            GameLog.folder(context).listFiles { f -> f.isFile }.orEmpty().sortedByDescending { it.lastModified() }
+            GameLog.folder(context).walkTopDown()
+                .filter { it.isFile && !it.name.endsWith(".part") }
+                .sortedByDescending { it.lastModified() }
+                .toList()
         }
         sessions = loadedSessions
         logFiles = loadedFiles
         if (selectedId != null && loadedSessions.none { it.id == selectedId }) {
             selectedId = null
+        }
+    }
+
+    val availableGames = remember(model.games) {
+        model.games.orEmpty().filter { it.pending == null }
+    }
+    val selectedGame = remember(availableGames, selectedGameId) {
+        availableGames.firstOrNull { it.id == selectedGameId }
+    }
+    val gameSetupState by produceState<GameSetupLoaded?>(null, selectedGame?.id, model.revision) {
+        val game = selectedGame
+        value = if (game == null) null else withContext(Dispatchers.IO) {
+            val setup = model.library.setup(game.containerId, game) ?: return@withContext null
+            GameSetupLoaded(setup, SetupChoices(context, setup.arm64ec))
+        }
+    }
+    val gameEditor = remember(gameSetupState) {
+        gameSetupState?.let { ready ->
+            SetupEditor(ready.setup, ready.choices) { setup, changes -> model.saveSetup(setup, changes) }
+        }
+    }
+
+    fun shareZip(sessionId: String? = null) {
+        if (sharingZip) return
+        sharingZip = true
+        scope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) { DiagnosticsStore.exportLogsZip(context, sessionId) }
+                if (res.logFiles == 0 && res.sessionCount == 0) {
+                    withContext(Dispatchers.IO) { res.zipFile.delete() }
+                    note = "No files in Orion/logs or recorded sessions to share yet."
+                    Toast.makeText(context, "No logs to share yet", Toast.LENGTH_SHORT).show()
+                } else {
+                    note = "Packaged ${res.logFiles} Orion/logs files + ${res.sessionCount} sessions into ${res.zipFile.name}"
+                    runCatching { shareLogsZipIntent(context, res) }.onFailure {
+                        Toast.makeText(context, "Saved ${res.zipFile.name} (${res.logFiles} files)", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } finally {
+                sharingZip = false
+            }
         }
     }
 
@@ -142,11 +217,12 @@ fun LogManagerScreen(model: LibraryViewModel) {
         previewLines = if (file != null) withContext(Dispatchers.IO) { readTailLines(file) } else emptyList()
     }
 
-    BackHandler(enabled = selected != null) {
-        selectedId = null
+    BackHandler(enabled = selected != null || selectedGame != null) {
+        if (selected != null) selectedId = null else selectedGameId = null
     }
 
     val list = rememberLazyListState()
+    val gameList = rememberLazyListState()
     val detailList = rememberLazyListState()
     val screen = LocalScreenful.current
     val safe = WindowInsets.safeDrawing.asPaddingValues()
@@ -159,17 +235,18 @@ fun LogManagerScreen(model: LibraryViewModel) {
     )
     val wide = Modifier.widthIn(max = 680.dp)
 
-    if (selected == null) {
+    if (selected == null && selectedGame == null) {
         PinnedPage(
             page,
             scrolled = { list.canScrollBackward },
             header = {
                 ScreenTitle(
                     "Log manager",
-                    subtitle = "Detects failing features and prepares paste-ready reports",
+                    subtitle = "Available games, game log settings, feature fault detection & zip export",
                     modifier = wide,
                     onBack = { model.back() },
                     actions = {
+                        RoundButton(Icons.Move, "Share all logs (.zip)", onClick = { shareZip(null) })
                         RoundButton(Icons.Sync, "Refresh", onClick = { revision++ })
                         RoundButton(Icons.Trash, "Clear all", onClick = { confirmClear = true })
                     },
@@ -184,10 +261,10 @@ fun LogManagerScreen(model: LibraryViewModel) {
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 item {
-                    SettingsGroup("Capture", wide) {
+                    SettingsGroup("Capture & export", wide) {
                         SettingRow(
                             "Debug capture for next launch",
-                            detail = "Enables Wine error, DXVK, VKD3D, wrapper, PulseAudio info, and Box64 crash logs for your next run only.",
+                            detail = "Enables Wine error, DXVK, VKD3D, wrapper, PulseAudio info, DirectAudio, and Box64 crash logs for your next run only.",
                             icon = Icons.Terminal,
                             focusToggleAtTrailing = true,
                             onClick = {
@@ -202,6 +279,49 @@ fun LogManagerScreen(model: LibraryViewModel) {
                                 }
                             },
                         )
+                        SettingRow(
+                            "Share all logs (.zip)",
+                            value = if (sharingZip) "Zipping..." else if (logFiles.isEmpty()) "Sessions only" else "${logFiles.size} files",
+                            detail = "Packages everything in Orion/logs plus captured session reports into a .zip to share.",
+                            icon = Icons.Package,
+                            onClick = if (sharingZip) null else ({ shareZip(null) }),
+                        )
+                    }
+                }
+
+                item {
+                    SettingsGroup("Available games", wide) {
+                        when {
+                            model.games == null -> {
+                                SettingRow("Loading games...", icon = Icons.Clock, trailing = {})
+                            }
+                            availableGames.isEmpty() -> {
+                                SettingRow(
+                                    "No installed games found",
+                                    detail = "Add a game to your Library to configure its logging switches and inspect its sessions here.",
+                                    icon = Icons.Play,
+                                    trailing = {},
+                                )
+                            }
+                            else -> {
+                                availableGames.forEach { game ->
+                                    val gameSessions = sessions.orEmpty().filter { sessionMatchesGame(it, game) }
+                                    val hasIssue = gameSessions.any { it.analysis.issues.isNotEmpty() }
+                                    val badge = when {
+                                        gameSessions.isEmpty() -> "Logs settings"
+                                        else -> "${gameSessions.size} ${if (gameSessions.size == 1) "session" else "sessions"}"
+                                    }
+                                    SettingRow(
+                                        title = game.name,
+                                        value = badge,
+                                        detail = "${game.containerName} · Configure Wine/DXVK/VKD3D/Wrapper log switches & view reports",
+                                        icon = Icons.Play,
+                                        iconLit = hasIssue,
+                                        onClick = { selectedGameId = game.id },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -274,7 +394,88 @@ fun LogManagerScreen(model: LibraryViewModel) {
                 }
             }
         }
-    } else {
+    } else if (selected == null && selectedGame != null) {
+        val gameSessions = remember(sessions, selectedGame) {
+            sessions.orEmpty().filter { sessionMatchesGame(it, selectedGame) }
+        }
+        PinnedPage(
+            page,
+            scrolled = { gameList.canScrollBackward },
+            header = {
+                ScreenTitle(
+                    selectedGame.name,
+                    subtitle = "${selectedGame.containerName} · Game log settings & captured sessions",
+                    modifier = wide,
+                    onBack = { selectedGameId = null },
+                    actions = {
+                        RoundButton(Icons.Move, "Share all logs (.zip)", onClick = { shareZip(null) })
+                        RoundButton(Icons.Gear, "Full game settings", onClick = {
+                            model.open(Screen.Configure(selectedGame.containerId, selectedGame.id, "LOGS"))
+                        })
+                    },
+                )
+            },
+        ) { inner ->
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                state = gameList,
+                contentPadding = inner,
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                item {
+                    val ed = gameEditor
+                    if (ed == null) {
+                        SettingsGroup("Game log settings", wide) {
+                            SettingRow("Loading game settings...", icon = Icons.Clock, trailing = {})
+                        }
+                    } else {
+                        Column(wide, verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                            ed.LogSection()
+                        }
+                    }
+                }
+
+                item {
+                    SettingsGroup("Sessions for ${selectedGame.name}", wide) {
+                        if (gameSessions.isEmpty()) {
+                            SettingRow(
+                                "No recorded sessions for this game yet",
+                                detail = "Launch ${selectedGame.name} to capture its crashes, errors, and logs here.",
+                                icon = Icons.Log,
+                                trailing = {},
+                            )
+                        } else {
+                            gameSessions.forEach { rec ->
+                                val statusText = formatStatus(rec.status)
+                                val featureNames = rec.analysis.issues.joinToString(", ") { it.feature }
+                                val detailText = buildString {
+                                    append(formatTimestamp(rec.startedAtMs))
+                                    append("\n").append(rec.analysis.headline)
+                                    if (featureNames.isNotBlank()) append(" — ").append(featureNames)
+                                }
+                                SettingRow(
+                                    title = rec.game,
+                                    value = statusText,
+                                    detail = detailText,
+                                    icon = if (rec.analysis.issues.any { it.severity == DiagnosticsAnalyzer.IssueSeverity.CRASH }) Icons.About else Icons.Log,
+                                    iconLit = rec.analysis.issues.isNotEmpty(),
+                                    onClick = { selectedId = rec.id },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                note?.let { msg ->
+                    item {
+                        RawText(msg, Modifier.padding(horizontal = 8.dp), color = InkSoft, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+        gameEditor?.dialog?.invoke()
+    } else if (selected != null) {
         val input = selectedInput
         val filteredLines = remember(input, category, query) {
             if (input == null) emptyList()
@@ -322,6 +523,7 @@ fun LogManagerScreen(model: LibraryViewModel) {
                                 copyToClipboard(context, "Orion Diagnostics (${selected.game})", report)
                             }
                         })
+                        RoundButton(Icons.Move, "Share logs (.zip)", onClick = { shareZip(selected.id) })
                         RoundButton(Icons.Save, "Save .md to logs", onClick = {
                             scope.launch {
                                 val saved = withContext(Dispatchers.IO) { DiagnosticsStore.saveSessionReportToLogs(context, selected) }
@@ -344,12 +546,19 @@ fun LogManagerScreen(model: LibraryViewModel) {
             ) {
                 item {
                     Column(wide.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ButtonRow {
-                            AccentButton("Copy report for fix", icon = Icons.Copy) {
+                        FlowRow(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            AccentButton("Copy report", icon = Icons.Copy) {
                                 scope.launch {
                                     val report = withContext(Dispatchers.IO) { DiagnosticsStore.formatSessionReport(context, selected) }
                                     copyToClipboard(context, "Orion Diagnostics (${selected.game})", report)
                                 }
+                            }
+                            GlassButton(if (sharingZip) "Zipping..." else "Share .zip", icon = Icons.Move, enabled = !sharingZip) {
+                                shareZip(selected.id)
                             }
                             GlassButton("Save .md", icon = Icons.Save) {
                                 scope.launch {

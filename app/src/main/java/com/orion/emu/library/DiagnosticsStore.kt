@@ -10,12 +10,16 @@ import com.orion.emu.BuildConfig
 import com.orion.emu.core.Callback
 import com.orion.emu.ingame.GameLog
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /**
  * Local-only emulator diagnostics & session log manager. Captures active feature flags at launch,
@@ -42,6 +46,12 @@ object DiagnosticsStore {
         val features: Map<String, String>,
         val analysis: DiagnosticsAnalyzer.AnalysisResult,
         val dir: File,
+    )
+
+    data class ExportZipResult(
+        val zipFile: File,
+        val logFiles: Int,
+        val sessionCount: Int,
     )
 
     /** Live ring buffer of guest stdout/stderr lines for the running session. */
@@ -377,6 +387,101 @@ object DiagnosticsStore {
         val file = File(folder, "report_${safeName}_${record.id}.md")
         file.writeText(formatSessionReport(context, record))
         return file
+    }
+
+    /**
+     * Packages all files currently in `Orion/logs` plus captured session diagnostics (or a specific
+     * [sessionId]) into a single `.zip` under `cacheDir/log_exports` ready for sharing.
+     */
+    fun exportLogsZip(context: Context, sessionId: String? = null): ExportZipResult {
+        val exportsDir = File(context.applicationContext.cacheDir, "log_exports").also { it.mkdirs() }
+        exportsDir.listFiles { f -> f.isFile && f.name.endsWith(".zip") }.orEmpty().forEach { it.delete() }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val prefix = if (sessionId != null) "orion_session_${stamp}" else "orion_logs_${stamp}"
+        val target = File(exportsDir, "$prefix.zip")
+        return writeLogsZip(sessionsRoot(context), GameLog.folder(context), target, sessionId)
+    }
+
+    internal fun writeLogsZip(
+        sessionsRoot: File,
+        orionLogsDir: File,
+        targetZip: File,
+        sessionId: String? = null,
+    ): ExportZipResult {
+        targetZip.parentFile?.mkdirs()
+        val tmp = File(targetZip.parentFile, targetZip.name + ".part")
+        val targetCanon = runCatching { targetZip.canonicalPath }.getOrDefault(targetZip.absolutePath)
+        val tmpCanon = runCatching { tmp.canonicalPath }.getOrDefault(tmp.absolutePath)
+
+        var logCount = 0
+        var sessionCount = 0
+        val seen = HashSet<String>()
+
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(tmp))).use { zip ->
+            fun addUniqueFile(entryName: String, src: File) {
+                if (!src.isFile) return
+                var safeName = entryName.replace('\\', '/').trimStart('/')
+                if (safeName.isEmpty() || safeName in seen) {
+                    var n = 2
+                    while ("${safeName}_$n" in seen) n++
+                    safeName = "${safeName}_$n"
+                }
+                seen += safeName
+                zip.putNextEntry(ZipEntry(safeName).apply { time = src.lastModified() })
+                src.inputStream().use { it.copyTo(zip, 16 * 1024) }
+                zip.closeEntry()
+            }
+
+            fun addTextEntry(entryName: String, content: String) {
+                if (entryName in seen) return
+                seen += entryName
+                zip.putNextEntry(ZipEntry(entryName))
+                zip.write(content.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+
+            // 1. Include every file created in Orion/logs.
+            if (orionLogsDir.isDirectory) {
+                orionLogsDir.walkTopDown()
+                    .filter { f ->
+                        if (!f.isFile || f.name.endsWith(".part")) return@filter false
+                        val canon = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
+                        canon != targetCanon && canon != tmpCanon
+                    }
+                    .sortedBy { it.relativeTo(orionLogsDir).path }
+                    .forEach { src ->
+                        val rel = src.relativeTo(orionLogsDir).path.replace('\\', '/')
+                        addUniqueFile("orion_logs/$rel", src)
+                        logCount++
+                    }
+            }
+
+            // 2. Include captured DiagnosticsStore session reports & artifacts.
+            val allSessions = sessionsRoot.listFiles { f -> f.isDirectory }.orEmpty()
+                .mapNotNull { loadRecord(it) }
+                .sortedByDescending { it.startedAtMs }
+            val chosen = if (sessionId != null) allSessions.filter { it.id == sessionId } else allSessions
+            for (rec in chosen) {
+                sessionCount++
+                val prefix = "diagnostics/${rec.id}"
+                val reportText = DiagnosticsAnalyzer.formatReport(loadInput(rec), rec.analysis)
+                addTextEntry("$prefix/report.md", reportText)
+                rec.dir.walkTopDown()
+                    .filter { it.isFile }
+                    .sortedBy { it.relativeTo(rec.dir).path }
+                    .forEach { f ->
+                        val rel = f.relativeTo(rec.dir).path.replace('\\', '/')
+                        addUniqueFile("$prefix/$rel", f)
+                    }
+            }
+        }
+
+        if (targetZip.exists()) targetZip.delete()
+        if (!tmp.renameTo(targetZip)) {
+            tmp.copyTo(targetZip, overwrite = true)
+            tmp.delete()
+        }
+        return ExportZipResult(targetZip, logCount, sessionCount)
     }
 
     fun deleteSession(context: Context, id: String) {

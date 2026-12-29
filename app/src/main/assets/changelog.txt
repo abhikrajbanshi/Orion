@@ -1,10 +1,27 @@
+## 1.0.0-beta.7
+### Added in this release
+- Log Manager: added Settings → Privacy and security → Log manager with always-on local session diagnostics, automatic subsystem/mod fault and crash detection (DirectAudio, PulseAudio, Frame Gen, Graphics / Vulkan / DX, Translator / CPU / Sync, Direct Controller / Mic, Wine / Guest Program, and App / Android Runtime), ApplicationExitInfo crash/OOM/ANR tracking, one-shot next-run debug capture toggle, scrubbed paste-ready Markdown reports, and log file previews
+- PulseAudio 17.0.0: updated PulseAudio from 13.0 to 17.0.0 with Oboe AAudio/OpenSL ES sink, libpulse-simple recording tap, and pasink route recovery / suspend-resume
+- Upstream Orion-team sync: merged GustaveE33/Orion-team main (itch.io store & downloads, in-game screen recording with DirectAudio & PulseAudio taps and screenshots, MLD3D MaliBridge VKD3D option, selective Setup Backup & Restore, forced Orion FG low-FPS/hitch interpolation, touchscreen gestures & three-finger keyboard tap, controller menu focus & background music, AMOLED/system appearance colors, Prefer game-folder DLLs toggle, and Wine Sync Auto default)
+- DirectAudio: uses Orion-team's DirectAudio implementation (v1.4.1 for Wine 10/11 + Linux relay assets, default sound driver with PulseAudio fallback, latency slider, adaptive buffer, and mic controls)
+
+### Previously added in this fork
+- Frame Gen: LSFG Native (with Lossless.dll import in Settings), WFG, and Win-FG Native alongside Orion FG in Graphics → Frame Gen
+- Audio tuning & Microphone: Sound → Audio tuning presets (Auto / Smart, Low latency, Balanced, Stable, Custom, Oboe backend) and per-container/per-game Microphone toggle across DirectAudio and PulseAudio
+- Display Sync & Processor: Display → Sync mode selector (esync, ntsync, fsync, wineserver), Box64EC option, Force SSBS (libforce_ssbs.so) toggle for arm64ec, and RAM Booster in Processor
+- Direct Controller: Game → Direct controller (libfakeinput.so) with stick rate, controller identity, rumble target, intensity, and motor controls
+- Package ID: com.orion.mod applicationId for side-by-side install alongside com.orion.emu with path and symlink remapping
+
 ## 1.0.0-beta.6
-- Merged upstream Orion-team updates: itch.io store & downloads, in-game screen recording (with DirectAudio & PulseAudio 13.0 audio taps) and screenshots, MLD3D (MaliBridge) VKD3D option, Setup Backup & Restore, forced Orion FG low-FPS / hitch interpolation, touchscreen gestures & three-finger keyboard tap, controller menu focus & background music, AMOLED/system color appearance, and Wine Sync Auto default
-- DirectAudio: uses Orion-team's DirectAudio implementation (v1.4.1 for Wine 10/11 + Linux relay assets, default sound system with PulseAudio fallback, latency slider, adaptive buffer, and mic controls)
-- PulseAudio 17.0.0: updated PulseAudio to 17.0.0 (Oboe AAudio/OpenSL ES sink, libpulse-simple recording tap, and pasink route recovery / suspend-resume)
-- Audio tuning & Microphone: kept Sound → Audio tuning presets (Auto / Smart, Low latency, Balanced, Stable, Custom, Oboe backend) and per-container/per-game Microphone toggle for PulseAudio
-- Frame Gen, Sync, Processor & Controls: kept LSFG Native, WFG, Win-FG Native, Display Sync, Box64EC, Force SSBS, Direct Controller, RAM Booster, and com.orion.mod package ID
-- Log Manager: added Settings → Log manager with automatic feature fault/crash detection, one-shot next-run debug capture, scrubbed paste-ready Markdown reports, and log file previews
+- DirectAudio: added Bannerlator's DirectAudio (Experimental) sound driver (v1.4.1 for Wine 10/11 and Android SDK 28/35) alongside ALSA and PulseAudio
+- PulseAudio 13.0: replaced PulseAudio 17 + Oboe with Bannerlator's PulseAudio 13.0 (module-aaudio-sink) and native pasink suspend/resume and route recovery
+- Audio tuning: added Sound → Audio tuning presets (Auto / Smart, Low latency, Balanced, Stable, Custom) with custom buffer and latency controls
+- Microphone: added per-container and per-game Microphone toggle across DirectAudio and PulseAudio (module-pipe-source) with permission handling
+- Frame Gen: added Bannerlator's LSFG Native (with Lossless.dll import in Settings), WFG and Win-FG Native alongside Orion FG in Graphics → Frame Gen
+- Display Sync: added Display → Sync mode selector (esync, ntsync, fsync, wineserver) and removed redundant WINEESYNC / WINENTSYNC env overrides
+- Processor: added Processor → Box64EC option and Force SSBS (libforce_ssbs.so) toggle for arm64ec containers and games
+- Direct Controller: added Game → Direct controller (libfakeinput.so) with stick update rate, controller identity, rumble target, intensity and motor options
+- Package ID: changed applicationId to com.orion.mod for side-by-side install alongside com.orion.emu with path and symlink remapping
 
 ## 1.0.0-beta.5
 - Package ID: changed Android applicationId to com.orion.mod so this build can be installed alongside com.orion.emu

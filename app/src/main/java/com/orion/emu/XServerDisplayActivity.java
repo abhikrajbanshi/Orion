@@ -102,6 +102,12 @@ import com.orion.emu.ingame.PowerGoal;
 import com.orion.emu.widget.ControlsOverlay;
 import com.orion.emu.widget.InputControlsView;
 import com.orion.emu.widget.TouchpadView;
+import com.orion.emu.widget.GameRecorder;
+import com.orion.emu.widget.DirectAudioTap;
+import com.orion.emu.widget.Screenshot;
+import com.orion.emu.widget.RecordingSettings;
+import com.orion.emu.ingame.RecordingBadge;
+import com.orion.emu.widget.TouchscreenGestures;
 import com.orion.emu.widget.XServerView;
 import com.orion.emu.winhandler.MouseEventFlags;
 import com.orion.emu.winhandler.WinHandler;
@@ -112,6 +118,7 @@ import com.orion.emu.xenvironment.components.ALSAComponent;
 import com.orion.emu.xenvironment.components.GuestProgramLauncherComponent;
 import com.orion.emu.xenvironment.components.MicrophoneComponent;
 import com.orion.emu.xenvironment.components.PulseAudioComponent;
+import com.orion.emu.library.DirectAudioSupport;
 import com.orion.emu.xenvironment.components.RamBoosterComponent;
 import com.orion.emu.xenvironment.components.SysVSharedMemoryComponent;
 import com.orion.emu.xenvironment.components.XServerComponent;
@@ -149,6 +156,9 @@ import cn.sherlock.com.sun.media.sound.SF2Soundbank;
 
 public class XServerDisplayActivity extends AppCompatActivity implements GameSession {
     private XServerView xServerView;
+    private RecordingBadge recordingBadge;          // the recording clock over the game
+    private GameRecorder gameRecorder;                  // in-game video recording, made when first used
+    private PulseAudioComponent pulseAudioComponent;    // what the recording takes the game's sound from; null with ALSA/DirectAudio
     private InputControlsView inputControlsView;
     private TouchpadView touchpadView;
     private XEnvironment environment;
@@ -535,11 +545,10 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
             lc_all = shortcut.getExtra("lc_all", container.getLC_ALL());
             midiSoundFont = shortcut.getExtra("midiSoundFont", container.getMIDISoundFont());
         }
-        if ("directaudio".equals(audioDriver) && !com.orion.emu.core.DirectAudioSupport.isSupported(this, container.getWineVersion())) {
-            Log.w("XServerDisplayActivity", "DirectAudio unsupported for " + container.getWineVersion() + ", falling back to " + Container.DEFAULT_AUDIO_DRIVER);
-            audioDriver = Container.DEFAULT_AUDIO_DRIVER;
-        }
-        if (("directaudio".equals(audioDriver) || "pulseaudio".equals(audioDriver))
+        boolean micPromptAudio = "pulseaudio".equals(audioDriver)
+                || ("directaudio".equals(audioDriver) && !DirectAudioSupport.isSupported(this, container.getWineVersion()));
+        if (micPromptAudio
+                && !intent.getBooleanExtra("mic_off", false)
                 && isMicrophoneEnabledForLaunch(mergedRawEnvVars())
                 && !MicrophoneComponent.allowed(this)) {
             ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, RECORD_AUDIO_REQUEST_CODE);
@@ -633,7 +642,9 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
             @Override
             public void onUpdateWindowContent(Window window) {
                 if (!winStarted[0] && window.isApplicationWindow()) {
-                    if (!xServer.isSimulateTouchScreen() && !xServer.isRelativeMouseMovement()) xServerView.setCursorVisible(true);
+                    // not when the touchscreen mouse is on with its pointer switched off
+                    boolean pointerOff = touchscreenMouse && !preferences.getBoolean(TouchscreenGestures.SHOW_POINTER, true);
+                    if (!pointerOff && !xServer.isSimulateTouchScreen() && !xServer.isRelativeMouseMovement()) xServerView.setCursorVisible(true);
                     layer.hideLaunch();
                     winStarted[0] = true;
                 }
@@ -1053,6 +1064,8 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
         if (!isInPictureInPictureMode()) {
             unregisterAudioRouteWatcher();
             // Only pause environment and xServerView if not in PiP mode; the view first (Pipetto 8ff802e9)
+            if (gameRecorder != null) gameRecorder.stop(null);      // the screen is going away: the recording ends here
+            if (recordingBadge != null) recordingBadge.refresh();
             xServerView.onPause();
 
             if ("pulseaudio".equals(audioDriver))
@@ -1196,6 +1209,8 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
         closing = true;
         unregisterStorageWatch();
         unregisterAudioRouteWatcher();
+        if (gameRecorder != null) gameRecorder.stop(null);
+        if (recordingBadge != null) recordingBadge.refresh();
         if (achievementWatch != null) achievementWatch.stop();
         if (steamWatch != null) {
             steamWatch.stop();
@@ -1237,6 +1252,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
         if (powerGoal != null) powerGoal.stop();
         unregisterStorageWatch();
         if (performanceBooster != null) performanceBooster.stop();
+        if (gameRecorder != null) gameRecorder.stop(null);
         super.onDestroy();
     }
 
@@ -1347,14 +1363,47 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
             if (!own("orionTouchMouse").isEmpty()) xServer.setMouseDisabled(!own("orionTouchMouse").equals("1"));
             if (!own("orionButtons").isEmpty()) setButtonsShown(own("orionButtons").equals("1"));
             if (!own("orionHaptics").isEmpty()) inputControlsView.setHapticsOverride(own("orionHaptics").equals("1"));
+            if (!own("orionTouchPerformance").isEmpty()) inputControlsView.setPerformanceMode(own("orionTouchPerformance").equals("1"));
             if (winHandler != null) winHandler.setPhoneRumble(phoneRumble());
             try {
                 if (!own("orionMouseSpeed").isEmpty()) mouseSpeed = Float.parseFloat(own("orionMouseSpeed"));
                 if (!own("orionZoom").isEmpty()) setZoom(Float.parseFloat(own("orionZoom")));
             } catch (NumberFormatException ignored) {}
+            if (own("controlsProfile").equals(TouchscreenGestures.CHOICE)) applyTouchscreenMouse(true);
         } finally {
             restoringLook = false;
         }
+    }
+
+    // "Touchscreen mouse": it needs the absolute pointer, so it sets the mouse settings aside while on and puts them back after
+    private boolean touchscreenMouse, relativeBeforeTouchscreen, mouseDisabledBeforeTouchscreen, simTouchBeforeTouchscreen;
+
+    private void applyTouchscreenMouse(boolean on) {
+        if (on == touchscreenMouse) return;
+        touchscreenMouse = on;
+        if (on) {
+            hideInputControls();
+            relativeBeforeTouchscreen = xServer.isRelativeMouseMovement();
+            mouseDisabledBeforeTouchscreen = xServer.isMouseDisabled();
+            simTouchBeforeTouchscreen = touchpadView.isSimTouchScreen();
+            touchpadView.setSimTouchScreen(false);
+            xServer.setRelativeMouseMovement(false);
+            xServer.setMouseDisabled(false);
+            touchpadView.setTouchscreenMouse(true);
+            if (!preferences.getBoolean(TouchscreenGestures.SHOW_POINTER, true)) xServerView.setCursorVisible(false);
+        } else {
+            touchpadView.setTouchscreenMouse(false);
+            touchpadView.setSimTouchScreen(simTouchBeforeTouchscreen);
+            xServer.setRelativeMouseMovement(relativeBeforeTouchscreen);
+            xServer.setMouseDisabled(mouseDisabledBeforeTouchscreen);
+        }
+    }
+
+    @Override
+    public void setTouchscreenMouse(boolean on) {
+        applyTouchscreenMouse(on);
+        // the same setting as the game's "Touch controls"; when switched off, setProfile writes what replaces it
+        if (on) keep("controlsProfile", TouchscreenGestures.CHOICE);
     }
 
     @Override
@@ -1410,11 +1459,14 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
         return new Controls(profiles, current != null ? current.id : null, inputControlsView.isShowTouchscreenControls(),
                 autoHideControls(), ownFlag("orionHaptics", preferences.getBoolean("touchscreen_haptics_enabled", false)),
                 inputControlsView.isDynamicJoysticks(), !xServer.isMouseDisabled(), xServer.isRelativeMouseMovement(), menuByController(),
-                preferences.getBoolean("hide_touch_with_external_input", true), mouseSpeed, phoneRumble());
+                preferences.getBoolean("hide_touch_with_external_input", true), mouseSpeed, phoneRumble(), inputControlsView.isPerformanceMode(),
+                touchscreenMouse);
     }
 
     @Override
     public void setProfile(Integer id) {
+        // choosing a layout, or Off, leaves the touchscreen mouse
+        setTouchscreenMouse(false);
         ControlsProfile profile = id != null ? inputControlsManager.getProfile(id) : null;
         if (profile != null) showInputControls(profile);
         else hideInputControls();
@@ -1479,6 +1531,13 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
     public void setHaptics(boolean on) {
         inputControlsView.setHapticsOverride(on);
         if (!keep("orionHaptics", on ? "1" : "0")) preferences.edit().putBoolean("touchscreen_haptics_enabled", on).apply();
+    }
+
+    @Override
+    public void setPerformanceMode(boolean on) {
+        inputControlsView.setPerformanceMode(on);
+        if (!keep("orionTouchPerformance", on ? "1" : "0"))
+            preferences.edit().putBoolean("touch_controls_performance_mode", on).apply();
     }
 
     @Override
@@ -1763,9 +1822,80 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
     }
 
     @Override
+    public boolean getRecording() {
+        return gameRecorder != null && gameRecorder.isRecording();
+    }
+
+    @Override
+    public void toggleRecording() {
+        if (xServerView == null) return;
+        if (gameRecorder == null) {
+            GameRecorder.AudioTap tap = pulseAudioComponent != null
+                    ? pulseAudioComponent
+                    : new DirectAudioTap(new File(imageFs.getTmpDir(), "orion_audio_tap.sock"));
+            gameRecorder = new GameRecorder(this, xServerView, tap, layer.getHud());
+        }
+        final GameRecorder recorder = gameRecorder;
+        if (recorder.isRecording()) {
+            recorder.stop(() -> layer.notice("Recording", "Saved to Movies/Orion"));
+            if (recordingBadge != null) recordingBadge.refresh();
+        } else {
+            final RecordingSettings settings = RecordingSettings.load(androidx.preference.PreferenceManager.getDefaultSharedPreferences(this));
+            // starting waits for the render thread: not on the UI thread
+            new Thread(() -> {
+                boolean ok = recorder.start(settings);
+                runOnUiThread(() -> {
+                    if (recordingBadge != null) recordingBadge.refresh();
+                    if (!ok) {
+                        layer.notice("Recording", "Could not start recording");
+                    } else if (recorder.hasAudio()) {
+                        layer.notice("Recording", "Started");
+                    } else if (recorder.getAudioError().isEmpty()) {
+                        layer.notice("Recording", "Started without sound");
+                    } else if (!isFinishing() && !isDestroyed()) {
+                        layer.notice("Recording", "Started without sound; check audio settings");
+                    }
+                });
+            }, "GameRecorder-start").start();
+        }
+    }
+
+    @Override
+    public boolean getRecordingPaused() {
+        return gameRecorder != null && gameRecorder.isPaused();
+    }
+
+    @Override
+    public long getRecordingElapsedMs() {
+        return gameRecorder != null ? gameRecorder.getElapsedMs() : 0L;
+    }
+
+    @Override
+    public void toggleRecordingPause() {
+        if (gameRecorder == null || !gameRecorder.isRecording()) return;
+        gameRecorder.setPaused(!gameRecorder.isPaused());
+        if (recordingBadge != null) recordingBadge.refresh();
+    }
+
+    @Override
+    public void takeScreenshot() {
+        if (xServerView == null) return;
+        // waits for the render thread: not on the UI thread
+        new Thread(() -> {
+            boolean ok = Screenshot.save(this, xServerView);
+            if (layer != null) {
+                layer.notice("Screenshot", ok ? "Saved to Pictures/Orion" : "Could not take a screenshot");
+            } else {
+                runOnUiThread(() -> showToast(this, ok ? "Screenshot saved to Pictures/Orion" : "Could not take a screenshot"));
+            }
+        }, "Screenshot").start();
+    }
+
+    @Override
     public void onPictureInPictureModeChanged(boolean inPictureInPicture, Configuration newConfig) {
         super.onPictureInPictureModeChanged(inPictureInPicture, newConfig);
         layer.getHud().setAlpha(inPictureInPicture ? 0f : 1f);
+        if (recordingBadge != null) recordingBadge.setSuppressed(inPictureInPicture);
         // the touch buttons keep their full-screen places, so in the small window they are not drawn
         if (inputControlsView != null) inputControlsView.setAlpha(inPictureInPicture ? 0f : 1f);
     }
@@ -1819,6 +1949,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
         menuUp = true;
         applyFrameGenPause();
         if (inputControlsView != null) inputControlsView.releaseHeld();
+        if (touchpadView != null) touchpadView.releaseGestures();
         if (winHandler != null) winHandler.releaseControllers();
         if (touchpadView != null) touchpadView.releasePointerCapture();
     }
@@ -1851,7 +1982,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
         String vkd3d = dxwrapperConfig.get("vkd3dVersion");
         String directDraw = dxwrapperConfig.get("ddrawrapper");
         com.orion.emu.hud.GraphicsInUse.Layers layers = new com.orion.emu.hud.GraphicsInUse.Layers(api,
-                vkd3d.isEmpty() || vkd3d.equals("None") ? null : "VKD3D-Proton " + vkd3d,
+                vkd3d.isEmpty() || vkd3d.equals("None") ? null : vkd3d.equals("mld3d") ? "MLD3D" : "VKD3D-Proton " + vkd3d,
                 directDraw.isEmpty() || directDraw.equals("none") ? null : directDraw);
         String gpu = GPUInformation.getRenderer(null, this);
         String size = xServer.screenInfo.width + " × " + xServer.screenInfo.height;
@@ -2036,6 +2167,8 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
             envVars.putAll(overrideEnvVars);
             overrideEnvVars.clear(); // Clear overrideEnvVars as per smali logic
         }
+        if (!envVars.has("BANNER_AUDIO_DIRECT_ADAPTIVE")) envVars.put("BANNER_AUDIO_DIRECT_ADAPTIVE", "1");
+        if (getIntent().getBooleanExtra("mic_off", false)) envVars.put("BANNER_AUDIO_DIRECT_MIC", "0");
 
         // Create our overall XEnvironment with various components
         environment = new XEnvironment(this, imageFs);
@@ -2052,12 +2185,14 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
                 )
         );
 
-        // Audio driver logic
-        com.orion.emu.library.AudioConfigKt.seedAudioPrefsFromEnv(this, audioDriver, envVars.toString());
-        boolean micEnabled = isMicrophoneEnabledForLaunch(envVars.toString()) && MicrophoneComponent.allowed(this);
+        // Audio driver logic (changeWineAudioDriver already settled which one can run)
         if (audioDriver.equals("alsa")) {
             environment.addComponent(new ALSAComponent(this, imageFs));
         } else if (audioDriver.equals("pulseaudio")) {
+            com.orion.emu.library.AudioConfigKt.seedAudioPrefsFromEnv(this, "pulseaudio", envVars.toString());
+            boolean micEnabled = !getIntent().getBooleanExtra("mic_off", false)
+                    && isMicrophoneEnabledForLaunch(envVars.toString())
+                    && MicrophoneComponent.allowed(this);
             envVars.put("PULSE_SERVER", rootPath + UnixSocketConfig.PULSE_SERVER_PATH);
             if (!envVars.has("PULSE_LATENCY_MSEC")) {
                 int lat = com.orion.emu.library.AudioConfigKt.loadAudioConfig(this, "pulseaudio").getLatencyMsec();
@@ -2072,20 +2207,9 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
                     micPipe
             );
             environment.addComponent(pulseAudio);
+            pulseAudioComponent = pulseAudio;
             if (micPipe != null) environment.addComponent(new MicrophoneComponent(micPipe, pulseAudio::isRecorded));
             uiHandler().post(this::registerAudioRouteWatcher);
-        } else if (audioDriver.equals("directaudio")) {
-            com.orion.emu.core.DirectAudioSupport.installDriver(this, container.getWineVersion());
-            java.util.Map<String, String> daEnv = com.orion.emu.library.AudioConfigKt.buildDirectAudioLaunchEnv(
-                    this, new File(getFilesDir(), "banner_audio_directaudio.rt"));
-            for (java.util.Map.Entry<String, String> entry : daEnv.entrySet()) {
-                envVars.put(entry.getKey(), entry.getValue());
-            }
-            if (micEnabled) {
-                envVars.put(com.orion.emu.core.DirectAudioSupport.MIC_ENV_KEY, "1");
-            } else {
-                envVars.remove(com.orion.emu.core.DirectAudioSupport.MIC_ENV_KEY);
-            }
         }
 
         // Pass final envVars to the launcher
@@ -2103,9 +2227,9 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
             exit();
         });
 
-        // Add the launcher to our environment
-        environment.addComponent(guestProgramLauncherComponent);
+        // Add RamBooster before the launcher so pre-launch trims start right alongside container startup
         environment.addComponent(new RamBoosterComponent(container, shortcut));
+        environment.addComponent(guestProgramLauncherComponent);
 
         // Start all environment components (XServer, Audio, etc.)
         environment.startEnvironmentComponents();
@@ -2163,6 +2287,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
         touchpadView = new TouchpadView(this, xServer, timeoutHandler, hideControlsRunnable);
         touchpadView.setSensitivity(globalCursorSpeed);
         touchpadView.setFourFingersTapCallback(() -> layer.openMenu());
+        touchpadView.setKeyboardTapCallback(this::showKeyboard);
         View.OnCapturedPointerListener capturedPointerListener = new View.OnCapturedPointerListener() {
         	@Override
             public boolean onCapturedPointer(View view, MotionEvent event) {
@@ -2187,6 +2312,8 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
 
         rootView.addView(layer.getHud());
         layer.startHud();
+        recordingBadge = new RecordingBadge(this, this);
+        rootView.addView(recordingBadge, new FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // a game without a choice of its own has its container's
         String ownStretch = shortcut != null ? shortcut.getExtra("fullscreenStretched") : "";
@@ -2202,7 +2329,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
 
         if (shortcut != null) {
             String controlsProfile = shortcut.getExtra("controlsProfile");
-            if (!controlsProfile.isEmpty()) {
+            if (!controlsProfile.isEmpty() && !controlsProfile.equals(TouchscreenGestures.CHOICE)) {
                 ControlsProfile profile = inputControlsManager.getProfile(Integer.parseInt(controlsProfile));
                 if (profile != null) showInputControls(profile);
             }
@@ -2851,6 +2978,13 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
     }
 
     private void changeWineAudioDriver() {
+        // the registry and the sound server must name the same driver
+        if (audioDriver.equals("directaudio") &&
+                (!DirectAudioSupport.isSupported(this, container.getWineVersion()) ||
+                        !DirectAudioSupport.installDriver(this, container.getWineVersion()))) {
+            Log.w("XServerDisplayActivity", "DirectAudio is unavailable for this Wine layer; falling back to PulseAudio");
+            audioDriver = "pulseaudio";
+        }
         if (firstTimeBoot || !audioDriver.equals(container.getExtra("audioDriver"))) {
             File rootDir = imageFs.getRootDir();
             File userRegFile = new File(rootDir, ImageFs.WINEPREFIX+"/user.reg");

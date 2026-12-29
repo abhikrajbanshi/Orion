@@ -1,7 +1,6 @@
 package com.orion.emu.library
 
 import android.content.Context
-import com.orion.emu.core.DirectAudioSupport
 import java.io.File
 
 /**
@@ -25,6 +24,11 @@ const val PRESET_CUSTOM = "custom"
 const val AUDIO_PREFS = "banner_audio"
 const val DIRECT_DEFAULT_MS = 12
 const val ANDROID_OUTPUT_MS = 21
+const val DIRECT_MIC_ENV_KEY = "BANNER_AUDIO_DIRECT_MIC"
+private const val DIRECT_MIC_ENV_ON = "$DIRECT_MIC_ENV_KEY=1"
+
+fun isDirectMicEnabledInEnv(env: String?): Boolean =
+    env != null && env.split(" ").any { it == DIRECT_MIC_ENV_ON }
 
 val AUDIO_COG_KEYS = setOf("PRESET", "PERF", "ADAPTIVE", "LAT", "BF", "MBF")
 
@@ -201,7 +205,7 @@ fun resolveMicrophoneEnabled(
     gameMic == "0" -> false
     containerMic == "1" -> true
     containerMic == "0" -> false
-    DirectAudioSupport.isMicEnabledInEnv(mergedEnvVars) -> true
+    isDirectMicEnabledInEnv(mergedEnvVars) -> true
     else -> globalMic
 }
 

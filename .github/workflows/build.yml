@@ -1,6 +1,6 @@
 name: Build
 
-# Every push and pull request on the beta-1 branch builds a debug APK and runs the unit tests.
+# Every push and pull request on beta-1 and Us5rman builds a debug APK and runs the unit tests.
 # A tag v* (for example v1.0.1) also builds the release APK, signs it with the release key that
 # lives in the repository's secrets, and attaches it, with its sha256, to a GitHub release.
 # The signed manifest that tells phones about a release is NOT made here: its key stays offline
@@ -8,40 +8,85 @@ name: Build
 
 on:
   push:
-    branches: [ "beta-1" ]
+    branches: [ "beta-1", "Us5rman" ]
     tags: [ "v*" ]
   pull_request:
-    branches: [ "beta-1" ]
+    branches: [ "beta-1", "Us5rman" ]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  mld3d:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Zstandard
+        run: sudo apt-get update && sudo apt-get install -y zstd
+      - name: Fetch latest MaliBridge release and package MLD3D
+        run: python3 .github/scripts/prepare_mld3d.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mld3d-runtime
+          path: |
+            app/src/main/assets/dxwrapper/vkd3d-mld3d.tzst
+            app/src/main/assets/licenses/mld3d/**
+          if-no-files-found: error
+
   test:
+    needs: mld3d
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - uses: actions/download-artifact@v4
+        with:
+          name: mld3d-runtime
+          path: app/src/main/assets
       - uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
           cache: gradle
       - run: chmod +x gradlew
-      - name: Unit tests and debug build
+      - name: Restore the signing key
         env:
+          KEYSTORE_BASE64: ${{ secrets.ORION_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ORION_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ORION_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ORION_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/orion.jks"
+            {
+              echo "storeFile=$RUNNER_TEMP/orion.jks"
+              echo "storePassword=$KEYSTORE_PASSWORD"
+              echo "keyAlias=$KEY_ALIAS"
+              echo "keyPassword=$KEY_PASSWORD"
+            } > "$RUNNER_TEMP/keystore.properties"
+          fi
+      - name: Unit tests and Smooth build
+        env:
+          ORION_KEYSTORE_PROPS: ${{ runner.temp }}/keystore.properties
           ORION_SGDB_KEY: ${{ secrets.ORION_SGDB_KEY }}
-        run: ./gradlew testDebugUnitTest assembleDebug
+          ORION_MANIFEST_URLS: ${{ secrets.ORION_MANIFEST_URLS }}
+          ORION_MANIFEST_KEYS: ${{ secrets.ORION_MANIFEST_KEYS }}
+          ORION_MANIFEST_CHANNEL: ${{ vars.ORION_MANIFEST_CHANNEL || 'beta' }}
+          ORION_REPORT_URL: ${{ vars.ORION_REPORT_URL }}
+        run: ./gradlew testDebugUnitTest assembleSmooth
+      - name: Remove the key from the runner
+        if: always()
+        run: rm -f "$RUNNER_TEMP/orion.jks" "$RUNNER_TEMP/keystore.properties"
       - uses: actions/upload-artifact@v4
         with:
-          name: app-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: app-smooth
+          path: app/build/outputs/apk/smooth/app-smooth.apk
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: test
+    needs: [mld3d, test]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -49,6 +94,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - uses: actions/download-artifact@v4
+        with:
+          name: mld3d-runtime
+          path: app/src/main/assets
       - uses: actions/setup-java@v4
         with:
           java-version: '17'
@@ -69,22 +118,11 @@ jobs:
           KEY_ALIAS: ${{ secrets.ORION_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ORION_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/orion.jks"
-          else
-            echo "ORION_KEYSTORE_BASE64 is not set; generating a temporary signing key"
-            KEYSTORE_PASSWORD="orionmod-temp-password"
-            KEY_ALIAS="orion-mod"
-            KEY_PASSWORD="$KEYSTORE_PASSWORD"
-            keytool -genkeypair \
-              -keystore "$RUNNER_TEMP/orion.jks" \
-              -storetype PKCS12 \
-              -alias "$KEY_ALIAS" \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass "$KEYSTORE_PASSWORD" \
-              -keypass "$KEY_PASSWORD" \
-              -dname "CN=Orion Mod, O=Orion, C=US"
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "ORION_KEYSTORE_BASE64 is not set; refusing to sign a release with a random key" >&2
+            exit 1
           fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/orion.jks"
           {
             echo "storeFile=$RUNNER_TEMP/orion.jks"
             echo "storePassword=$KEYSTORE_PASSWORD"
@@ -94,7 +132,6 @@ jobs:
       - name: Build the release APK
         env:
           ORION_KEYSTORE_PROPS: ${{ runner.temp }}/keystore.properties
-          # This fork bakes its beta manifest URL in app/build.gradle and skips key pinning unless ORION_MANIFEST_KEYS is provided.
           ORION_MANIFEST_URLS: ${{ secrets.ORION_MANIFEST_URLS }}
           ORION_MANIFEST_KEYS: ${{ secrets.ORION_MANIFEST_KEYS }}
           ORION_MANIFEST_CHANNEL: ${{ vars.ORION_MANIFEST_CHANNEL || 'beta' }}

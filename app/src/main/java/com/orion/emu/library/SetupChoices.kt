@@ -7,6 +7,7 @@ import com.orion.emu.contents.AdrenotoolsManager
 import com.orion.emu.contents.BundledTurnip
 import com.orion.emu.contents.ContentProfile.ContentType
 import com.orion.emu.contents.ContentsManager
+import com.orion.emu.core.CpuTopology
 import com.orion.emu.core.DefaultVersion
 import com.orion.emu.core.FileUtils
 import com.orion.emu.core.GPUInformation
@@ -16,8 +17,8 @@ import com.orion.emu.core.StringUtils
 import com.orion.emu.fexcore.FEXCorePresetManager
 import com.orion.emu.inputcontrols.InputControlsManager
 import com.orion.emu.midi.MidiManager
+import com.orion.emu.widget.TouchscreenGestures
 import org.json.JSONArray
-import java.io.File
 
 /** A value that can be stored, with the words it is shown in. */
 data class Choice(val value: String, val label: String)
@@ -45,7 +46,8 @@ class SetupChoices(context: Context, val arm64ec: Boolean) {
         app, bundled(R.array.dxvk_version_entries).filter { arm64ec || !it.contains("arm64ec") }, { OptionalPacks.dxvk(it) },
     ) + plain(installed(ContentType.CONTENT_TYPE_DXVK).filter { arm64ec || !it.contains("arm64ec") })
 
-    val vkd3d: List<Choice> = (OptionalPacks.offer(app, bundled(R.array.vkd3d_version_entries), { if (it == "None") null else OptionalPacks.vkd3d(it) }) +
+    val vkd3d: List<Choice> = (OptionalPacks.offer(app, bundled(R.array.vkd3d_version_entries), { if (it == "None") null else OptionalPacks.vkd3d(it) })
+        .map { if (it.value == "mld3d") Choice(it.value, it.label.replaceFirst("mld3d", "MLD3D")) else it } +
         contents.getProfiles(ContentType.CONTENT_TYPE_VKD3D).orEmpty().map { "${it.verName}-${it.verCode}".let { name -> Choice(name, name) } })
         .distinctBy { it.value }.map { if (it.value == "None") Choice("None", "Off") else it }
 
@@ -80,8 +82,10 @@ class SetupChoices(context: Context, val arm64ec: Boolean) {
     fun soundFonts(): List<Choice> = listOf(Choice("", "Off"), Choice(MidiManager.DEFAULT_SF2_FILE, "Built in")) +
         MidiManager.getSoundFontDir(app).listFiles().orEmpty().map { Choice(it.name, it.name.substringBeforeLast('.')) }
 
-    val controlProfiles: List<Choice> = listOf(Choice("", "None")) +
-        InputControlsManager(app).profiles.map { Choice(it.id.toString(), it.name) }
+    val controlProfiles: List<Choice> = InputControlsManager(app).profiles.map { Choice(it.id.toString(), it.name) }.let { layouts ->
+        val at = layouts.indexOfFirst { it.label == "Virtual Gamepad" }.let { if (it < 0) layouts.size else it + 1 }
+        listOf(Choice("", "None")) + layouts.take(at) + Choice(TouchscreenGestures.CHOICE, "Touchscreen mouse") + layouts.drop(at)
+    }
 
     /** The graphics cards a game can be told it runs on. The file lists some twice; a list keyed by name would crash on them. */
     val cards: List<String> = runCatching {
@@ -104,9 +108,12 @@ class SetupChoices(context: Context, val arm64ec: Boolean) {
 
     val processors: Int = Runtime.getRuntime().availableProcessors()
 
+    private val coreFreqsKhz: List<Long?> = CpuTopology.coreFreqsKhz(processors)
+
     /** The processor cores of the phone with their top speed in GHz, where the phone tells. */
-    val coreSpeeds: List<String?> = List(processors) { core ->
-        runCatching { File("/sys/devices/system/cpu/cpu$core/cpufreq/cpuinfo_max_freq").readText().trim().toLong() }
-            .getOrNull()?.let { "%.1f".format(it / 1_000_000.0) }
-    }
+    val coreSpeeds: List<String?> = coreFreqsKhz.map { freq -> freq?.let { "%.1f".format(it / 1_000_000.0) } }
+
+    val performanceCpuList: String = CpuTopology.format(CpuTopology.performanceCores(processors, coreFreqsKhz))
+
+    val allCpuList: String = CpuTopology.format((0 until processors).toList())
 }

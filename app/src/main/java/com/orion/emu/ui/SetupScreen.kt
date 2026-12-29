@@ -78,6 +78,7 @@ import com.orion.emu.library.Option
 import com.orion.emu.library.Parts
 import com.orion.emu.library.Setup
 import com.orion.emu.library.SetupChoices
+import com.orion.emu.library.DirectAudioSupport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -152,7 +153,7 @@ private object O {
     val ramBoosterToast = Option("ramBoosterToastEnabled", fallback = "1")
     val ramBoosterProfile = Option("ramBoosterProfile", fallback = "smart")
 
-    val audio = Option("audioDriver", fallback = "pulseaudio")
+    val audio = Option("audioDriver", fallback = "directaudio")
     val soundFont = Option("midiSoundFont")
     val microphone = Option("microphone", fallback = "0")
 
@@ -191,6 +192,10 @@ private object O {
     val rumbleIntensity = Option("rumbleIntensity", fallback = "100")
     val rumbleMotors = Option("rumbleMotors", fallback = "both")
     val variables = Option("envVars")
+    private fun env(name: String, fallback: String) = Option("envVars", name, fallback)
+    val directMs = env("BANNER_AUDIO_DIRECT_MS", "12")
+    val directAdaptive = env("BANNER_AUDIO_DIRECT_ADAPTIVE", "1")
+    val directMic = env("BANNER_AUDIO_DIRECT_MIC", "0")
 }
 
 private class Loaded(val setup: Setup, val choices: SetupChoices, val engine: GameEngine?)
@@ -218,7 +223,10 @@ fun SetupScreen(model: LibraryViewModel, host: Host, containerId: Int, gameId: S
 @Composable
 private fun Page(model: LibraryViewModel, host: Host, editor: SetupEditor, engine: GameEngine?, wide: Boolean, start: String?) {
     val setup = editor.setup
-    val sections = remember(setup.isGame) { Section.entries.filter { if (setup.isGame) it.inGame else it.inContainer } }
+    val audioNow = setup.values["audioDriver"].orEmpty()
+    val sections = remember(setup.isGame, audioNow) {
+        Section.entries.filter { (if (setup.isGame) it.inGame else it.inContainer) }
+    }
     var chosen by rememberSaveable { mutableStateOf(sections.firstOrNull { it.name == start }?.name ?: sections.first().name) }
     val section = sections.firstOrNull { it.name == chosen } ?: sections.first()
     val scrolls = remember { sections.associateWith { ScrollState(0) } }
@@ -248,6 +256,10 @@ private fun Page(model: LibraryViewModel, host: Host, editor: SetupEditor, engin
         start = safe.calculateStartPadding(direction) + screen.gutter, end = safe.calculateEndPadding(direction) + screen.gutter,
         top = safe.calculateTopPadding() + 10.dp, bottom = safe.calculateBottomPadding() + 16.dp,
     )
+    val directWine = remember(setup.containerId, setup.values["wineVersion"]) {
+        setup.values["wineVersion"]?.takeIf { it.isNotBlank() } ?: model.library.setup(setup.containerId, null)?.values?.get("wineVersion").orEmpty()
+    }
+    val directUsable = remember(directWine) { DirectAudioSupport.isSupported(host.activity, directWine) }
     val title = if (setup.isGame) setup.title else editor[O.name].ifEmpty { setup.title }
 
     PinnedPage(
@@ -290,7 +302,10 @@ private fun Page(model: LibraryViewModel, host: Host, editor: SetupEditor, engin
                             Section.DIRECT3D -> editor.Direct3DSection(model)
                             Section.DRIVER -> editor.DriverSection()
                             Section.TEXTURES -> editor.TextureSection()
-                            Section.SOUND -> editor.SoundSection(model, host)
+                            Section.SOUND -> {
+                                editor.SoundSection(model, host)
+                                if (editor[O.audio] == "directaudio" && directUsable) editor.DirectAudioSection()
+                            }
                             Section.PROCESSOR -> editor.ProcessorSection()
                             Section.WINE -> editor.WineSection(model, host)
                             Section.LOGS -> editor.LogSection()
@@ -312,7 +327,7 @@ private fun Tab(section: Section, chosen: Boolean, modifier: Modifier, onClick: 
     LaunchedEffect(chosen) { if (chosen) view.bringIntoView() }
     val tint = if (chosen) OnAmber else InkSoft
     Row(
-        modifier.bringIntoViewRequester(view).padStart(chosen).pressable(role = Role.Tab, ring = if (chosen) Color.White else Amber, onClick = onClick).clip(CircleShape)
+        modifier.bringIntoViewRequester(view).padStart(chosen).pressable(role = Role.Tab, ring = if (chosen) Color.White else Amber, focusShape = CircleShape, onClick = onClick).clip(CircleShape)
             .then(if (chosen) Modifier.background(AccentBrush) else Modifier)
             .heightIn(min = 32.dp).padding(horizontal = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -471,28 +486,31 @@ private fun SetupEditor.GeneralSection(model: LibraryViewModel, host: Host) {
 private fun SetupEditor.DisplaySection(model: LibraryViewModel) {
     val context = LocalContext.current
     val panel = remember { DeviceScreen.panel(context) }
+    val perfSizes = remember { DeviceScreen.performanceSizes(panel) }
     val fitting = remember { DeviceScreen.sizes(panel) }
-    val automatic = remember { DeviceScreen.recommended(context) }
-    val sizes = remember {
-        (listOf(Container.DEFAULT_SCREEN_SIZE, DeviceScreen.AUTO) + fitting + listOf("640x360", "800x600", "854x480", "960x544", "1024x768", "1280x800", "1600x900", "1920x1080"))
-            .distinct().map { Choice(it, resolutionText(it)) }
+    var customOpen by remember { mutableStateOf(false) }
+    val saved = this[O.screen]
+    val sizes = remember(saved, perfSizes, fitting) {
+        (listOf(Container.DEFAULT_SCREEN_SIZE) + perfSizes + fitting + listOf("640x360", "800x600", "854x480", "960x544", "1024x768", "1280x800", "1600x900", "1920x1080") + listOf(saved))
+            .filter { Regex("\\d{3,4}x\\d{3,4}").matches(it) }
+            .distinct().map { Choice(it, resolutionText(it)) } + Choice(SIZE_CUSTOM_VALUE, "Custom")
     }
     SettingsGroup("Picture") {
         Pick(
             "Resolution", O.screen, sizes,
             detail = "The size of the screen Wine shows the game",
-            notes = fitting.associateWith { "Fills this screen" } + (DeviceScreen.AUTO to "${resolutionText(automatic)}, the shape of this screen") +
-                (Container.DEFAULT_SCREEN_SIZE to "The default"),
-            custom = Custom("Resolution", "1280x720", "Another size…") { typed ->
-                val match = Regex("""\s*(\d{3,4})\s*[x×*]\s*(\d{3,4})\s*""").matchEntire(typed.lowercase())
-                val width = match?.groupValues?.get(1)?.toInt() ?: 0
-                val height = match?.groupValues?.get(2)?.toInt() ?: 0
-                if (width in 320..4096 && height in 240..4096) "${width / 2 * 2}x${height / 2 * 2}"
-                else null.also { model.message = "Write a size such as 1280x720" }
-            },
+            notes = perfSizes.associateWith { "Performance · fills this screen with GSR 1 upscaling" } +
+                fitting.associateWith { "Fills this screen" } +
+                (Container.DEFAULT_SCREEN_SIZE to "The default") +
+                (SIZE_CUSTOM_VALUE to "Type your own width and height"),
             label = ::resolutionText,
+            onCustom = { customOpen = true },
             icon = Icons.Frame,
         )
+        if (customOpen) CustomSizeDialog(panel, saved, { customOpen = false }) { typed ->
+            customOpen = false
+            this@DisplaySection.set(O.screen, typed)
+        }
         Switch("Stretch to the screen", O.stretch, "Fills the screen even when the shapes differ", icon = Icons.Stretch)
         Pick("Scaling", O.filter, values("linear" to "Smooth", "nearest" to "Sharp pixels"), icon = Icons.Pixels)
     }
@@ -501,14 +519,21 @@ private fun SetupEditor.DisplaySection(model: LibraryViewModel) {
         Switch("Software display", O.software, "Shared memory instead of DRI3; for a picture that stays black or broken", icon = Icons.Cpu)
     }
     SettingsGroup("Sync") {
+        val ntsyncReady = com.orion.emu.core.WineSync.ntsyncAvailable()
+        val autoNote = if (ntsyncReady) {
+            "Uses NT sync on this kernel, falling back to Esync when unavailable"
+        } else {
+            "Uses Esync (NT sync unavailable on this kernel)"
+        }
         val ntsyncNote = when {
-            com.orion.emu.core.WineSync.ntsyncAvailable() -> "Closest to Windows; this phone's kernel offers /dev/ntsync"
+            ntsyncReady -> "Closest to Windows; this phone's kernel offers /dev/ntsync"
             com.orion.emu.core.WineSync.ntsyncExists() -> "This phone's kernel has /dev/ntsync but does not let apps use it"
             else -> "Needs /dev/ntsync, which this phone's kernel does not have"
         }
         Pick(
             "Thread synchronisation", O.syncMode,
             values(
+                com.orion.emu.core.WineSync.AUTO to "Automatic",
                 com.orion.emu.core.WineSync.ESYNC to "Esync",
                 com.orion.emu.core.WineSync.NTSYNC to "NT sync",
                 com.orion.emu.core.WineSync.FSYNC to "Fsync",
@@ -516,7 +541,8 @@ private fun SetupEditor.DisplaySection(model: LibraryViewModel) {
             ),
             detail = "How Wine waits between threads; replaces the old sync variables",
             notes = mapOf(
-                com.orion.emu.core.WineSync.ESYNC to "Eventfd synchronisation (recommended default)",
+                com.orion.emu.core.WineSync.AUTO to autoNote,
+                com.orion.emu.core.WineSync.ESYNC to "Eventfd synchronisation",
                 com.orion.emu.core.WineSync.NTSYNC to ntsyncNote,
                 com.orion.emu.core.WineSync.FSYNC to "Futex wait; Android usually blocks this in the kernel",
                 com.orion.emu.core.WineSync.WINESERVER to "Classic server sync; slowest, highest compatibility",
@@ -596,7 +622,10 @@ private fun SetupEditor.Direct3DSection(model: LibraryViewModel) {
             }, icon = Icons.Eye)
         }
         SettingsGroup("Direct3D 12") {
-            Pick("VKD3D-Proton", O.vkd3d, choices.vkd3d, notes = mapOf("None" to "Wine's own Direct3D 12 stays"), mark = Mark.VKD3D)
+            Pick("VKD3D version", O.vkd3d, choices.vkd3d, notes = mapOf(
+                "None" to "Wine's own Direct3D 12 stays",
+                "mld3d" to "MLD3D, a VKD3D-Proton fork for Mali",
+            ), mark = Mark.VKD3D)
             if (this@Direct3DSection[O.vkd3d] != "None") Pick(
                 "Feature level", O.vkd3dLevel, listOf("12_2", "12_1", "12_0", "11_1", "11_0", "10_1", "10_0", "9_3").map { Choice(it, it.replace('_', '.')) },
                 icon = Icons.Levels,
@@ -701,112 +730,72 @@ private fun SetupEditor.TextureSection() {
         )
         if (this@TextureSection[O.lowMem] != "0") Switch("Store flat colours smaller", O.astc12, icon = Icons.Block)
     }
-    SettingsGroup("RAM Booster") {
-        Switch("Enable RAM Booster", O.ramBoosterEnabled, "Frees background RAM when memory gets tight", icon = Icons.Memory)
-        if (this@TextureSection[O.ramBoosterEnabled] == "1") {
-            Pick(
-                "Booster profile", O.ramBoosterProfile,
-                values("smart" to "Smart Auto", "low" to "Low", "medium" to "Medium", "high" to "High", "aggressive" to "Aggressive", "max" to "Max"),
-                notes = mapOf("smart" to "Recommended"),
-                icon = Icons.Gauge,
-            )
-            Switch("Show RAM Booster notifications", O.ramBoosterToast, "Show toast alerts while boosting", icon = Icons.Bell)
-        }
-    }
 }
 
 @Composable
 private fun SetupEditor.SoundSection(model: LibraryViewModel, host: Host) {
     val context = LocalContext.current
-    val driver = this[O.audio]
-    val wineVersion = setup.values["wineVersion"].orEmpty()
-    val directSupported = remember(wineVersion) { com.orion.emu.core.DirectAudioSupport.isSupported(context, wineVersion) }
+    val wine = remember(setup.containerId, setup.values["wineVersion"]) {
+        setup.values["wineVersion"]?.takeIf { it.isNotBlank() } ?: model.library.setup(setup.containerId, null)?.values?.get("wineVersion").orEmpty()
+    }
+    val directAudioSupported by produceState<Boolean?>(null, wine) {
+        value = withContext(Dispatchers.IO) { DirectAudioSupport.isSupported(host.activity, wine) }
+    }
+    // what will really play: PulseAudio stands in on a Wine layer without DirectAudio, and the saved choice is kept
+    val playing = this[O.audio].let { if (it == "directaudio" && directAudioSupported == false) "pulseaudio" else it }
     var micRefused by remember { mutableStateOf(false) }
 
     SettingsGroup("Sound") {
         Pick(
-            "Sound system", O.audio,
-            values("pulseaudio" to "PulseAudio", "directaudio" to "DirectAudio (Experimental)", "alsa" to "ALSA"),
+            "Sound system", O.audio, values("directaudio" to "DirectAudio", "pulseaudio" to "PulseAudio", "alsa" to "ALSA"),
             notes = mapOf(
+                "directaudio" to "Plays through AAudio",
                 "pulseaudio" to "Recommended · Adaptive PulseAudio 13.0",
-                "directaudio" to if (directSupported) "Lowest delay directly via Android AAudio" else com.orion.emu.core.DirectAudioSupport.UNSUPPORTED_NOTE,
                 "alsa" to "Ends games on some phones",
             ),
             icon = Icons.Speaker,
-            onPick = { picked ->
-                if (picked == "directaudio" && !directSupported) {
-                    dialog = {
-                        GlassDialog(
-                            "DirectAudio unavailable",
-                            ::close,
-                            actions = { ButtonRow { AccentButton("OK", onClick = ::close) } },
-                        ) {
-                            Text(
-                                "This container uses a Wine or Proton layer without DirectAudio support. Keep PulseAudio or ALSA, or switch to an ARM64EC Wine 10/11 layer.",
-                                Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                color = InkSoft,
-                            )
-                        }
-                    }
-                } else if (picked == "directaudio" && driver != "directaudio") {
-                    dialog = {
-                        GlassDialog(
-                            "DirectAudio is experimental",
-                            ::close,
-                            actions = {
-                                ButtonRow {
-                                    GlassButton("Cancel", onClick = ::close)
-                                    AccentButton("Use DirectAudio") {
-                                        set(O.audio, "directaudio")
-                                        close()
-                                    }
-                                }
-                            },
-                        ) {
-                            Text(
-                                "Sends game sound directly through Android's audio system without a PulseAudio or ALSA server (lowest latency, and mixes game audio directly).",
-                                Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                color = Ink,
-                            )
-                            Text(
-                                "Auto / Smart preset is the smoothest. If a game hits audio quirks, switch back to PulseAudio or ALSA.",
-                                Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                color = InkSoft,
-                            )
-                        }
-                    }
-                } else {
-                    set(O.audio, picked)
-                    close()
+            shown = playing,
+            label = { v ->
+                when (v) {
+                    "directaudio" -> if (directAudioSupported == false) "DirectAudio (unsupported)" else "DirectAudio"
+                    "alsa" -> "ALSA"
+                    else -> "PulseAudio"
+                }
+            },
+            disabled = { value ->
+                if (value != "directaudio") null
+                else when (directAudioSupported) {
+                    true -> null
+                    false -> DirectAudioSupport.UNSUPPORTED_NOTE
+                    null -> "Checking the Wine layer for DirectAudio"
                 }
             },
         )
-        if (driver == "pulseaudio" || driver == "directaudio") {
+        if (playing == "pulseaudio") {
             val ownVars = this@SoundSection[O.variables]
-            val ownOverride = setup.isGame && com.orion.emu.library.hasAudioConfigInEnv(ownVars, driver)
+            val ownOverride = setup.isGame && com.orion.emu.library.hasAudioConfigInEnv(ownVars, "pulseaudio")
             val effectiveVars = if (setup.isGame && !ownOverride) setup.containerVariables else ownVars
-            val cfg = com.orion.emu.library.audioConfigFromEnv(effectiveVars, driver)
-            val driverName = if (driver == "directaudio") "DirectAudio" else "PulseAudio"
+            val cfg = com.orion.emu.library.audioConfigFromEnv(effectiveVars, "pulseaudio")
             SettingRow(
                 "Audio tuning",
-                detail = "Presets and adaptive AAudio buffer size for $driverName",
+                detail = "Presets and adaptive AAudio buffer size for PulseAudio",
                 value = com.orion.emu.library.audioPresetLabel(cfg.preset),
-                own = if (ownOverride) ({ set(O.variables, com.orion.emu.library.clearAudioConfigFromEnv(ownVars, driver)) }) else null,
+                own = if (ownOverride) ({ set(O.variables, com.orion.emu.library.clearAudioConfigFromEnv(ownVars, "pulseaudio")) }) else null,
                 onClick = {
                     dialog = {
                         AudioSettingsDialog(
                             initial = cfg,
-                            driverId = driver,
-                            driverLabel = driverName,
+                            driverId = "pulseaudio",
+                            driverLabel = "PulseAudio",
                             scopeLabel = if (setup.isGame) "This game" else "This container",
                             canReset = ownOverride,
                             onReset = {
-                                set(O.variables, com.orion.emu.library.clearAudioConfigFromEnv(ownVars, driver))
+                                set(O.variables, com.orion.emu.library.clearAudioConfigFromEnv(ownVars, "pulseaudio"))
                                 close()
                             },
                             onDismiss = ::close,
                             onSave = { updated ->
-                                set(O.variables, com.orion.emu.library.audioConfigToEnv(ownVars, updated, driver))
+                                set(O.variables, com.orion.emu.library.audioConfigToEnv(ownVars, updated, "pulseaudio"))
                                 close()
                             },
                         )
@@ -814,15 +803,6 @@ private fun SetupEditor.SoundSection(model: LibraryViewModel, host: Host) {
                 },
                 icon = Icons.Sliders,
             )
-        }
-        if (driver == "alsa") {
-            SettingRow(
-                "Microphone",
-                detail = "Available on PulseAudio and DirectAudio sound systems",
-                value = "Off",
-                icon = Icons.Mic,
-            )
-        } else {
             val micOn = this@SoundSection[O.microphone] == "1" && com.orion.emu.xenvironment.components.MicrophoneComponent.allowed(context)
             fun flipMic(want: Boolean) {
                 if (!want) {
@@ -840,15 +820,19 @@ private fun SetupEditor.SoundSection(model: LibraryViewModel, host: Host) {
             }
             SettingRow(
                 "Microphone",
-                detail = when {
-                    micRefused -> "Microphone permission denied. Allow microphone access for Orion in Android settings."
-                    driver == "directaudio" -> "Let games use the mic (DirectAudio captures input)"
-                    else -> "Let games use the mic (captured on demand via PulseAudio)"
-                },
+                detail = if (micRefused) "Microphone permission denied. Allow microphone access for Orion in Android settings."
+                else "Let games use the mic (captured on demand via PulseAudio)",
                 own = own(O.microphone),
-                variable = if (driver == "directaudio") com.orion.emu.core.DirectAudioSupport.MIC_ENV_KEY else null,
+                variable = null,
                 onClick = { flipMic(!micOn) },
                 trailing = { Toggle(micOn) { flipMic(it) } },
+                icon = Icons.Mic,
+            )
+        } else if (playing == "alsa") {
+            SettingRow(
+                "Microphone",
+                detail = "Available on PulseAudio and DirectAudio sound systems",
+                value = "Off",
                 icon = Icons.Mic,
             )
         }
@@ -902,6 +886,29 @@ private fun SetupEditor.ProcessorSection() {
         else {
             Cores("Cores for 64-bit programs", O.cores, detail = "Unless a game sets its own", icon = Icons.Cpu)
             Cores("Cores for 32-bit programs", O.cores32, detail = "Unless a game sets its own", icon = Icons.Cpu)
+        }
+    }
+    SettingsGroup("RAM Booster") {
+        Switch("Enable RAM Booster", O.ramBoosterEnabled, "Frees background RAM when memory gets tight", icon = Icons.Memory)
+        if (this@ProcessorSection[O.ramBoosterEnabled] == "1") {
+            Pick(
+                "Booster profile", O.ramBoosterProfile,
+                values(
+                    "smart" to "Smart Auto",
+                    "prelaunch" to "Pre-launch only",
+                    "low" to "Low",
+                    "medium" to "Medium",
+                    "high" to "High",
+                    "aggressive" to "Aggressive",
+                    "max" to "Max",
+                ),
+                notes = mapOf(
+                    "smart" to "Recommended",
+                    "prelaunch" to "Trims background RAM once at launch; zero mid-game overhead",
+                ),
+                icon = Icons.Gauge,
+            )
+            Switch("Show RAM Booster notifications", O.ramBoosterToast, "Show toast alerts while boosting", icon = Icons.Bell)
         }
     }
 }
@@ -977,8 +984,159 @@ private val PRESET_NOTES = mapOf(
     "PERFORMANCE" to "Fastest; some games misbehave",
 )
 
+/**
+ * The "Prefer game-folder DLLs" toggle, ported from Bannerlator: a *view* over WINEDLLOVERRIDES rather
+ * than a field of its own - one source of truth, and hand-editing the variable keeps working.
+ * Grammar: ';'-separated `dll[,dll2]=order` entries, order lists 'n' (native) before 'b' (builtin).
+ * The toggle's signature is a single-key entry with value "n,b".
+ */
+private object DllOverrides {
+    const val VAR = "WINEDLLOVERRIDES"
+
+    /** DLLs a game may ship next to its EXE that Wine is happy to load native-first. Graphics DLLs
+     * (d3d9/10/11/12, dxgi) are deliberately absent: DXVK/VKD3D own those. */
+    val PREFER_GAME_FOLDER: List<String> =
+        listOf("version", "winmm", "dinput", "dinput8", "dsound", "xinput1_3", "msacm32", "dbghelp")
+
+    private const val SIGNATURE = "n,b"
+
+    private data class Entry(val keys: List<String>, val order: String?) {
+        fun render(): String = keys.joinToString(",") + if (order != null) "=$order" else ""
+        fun has(dll: String): Boolean = keys.any { it.equals(dll, ignoreCase = true) }
+    }
+
+    private fun parse(raw: String): MutableList<Entry> =
+        raw.split(';').map { it.trim() }.filter { it.isNotEmpty() }
+            .map { part ->
+                val i = part.indexOf('=')
+                if (i < 0) Entry(part.split(',').map { it.trim() }.filter { it.isNotEmpty() }, null)
+                else Entry(
+                    part.substring(0, i).split(',').map { it.trim() }.filter { it.isNotEmpty() },
+                    part.substring(i + 1).trim(),
+                )
+            }.filter { it.keys.isNotEmpty() }.toMutableList()
+
+    private fun render(entries: List<Entry>): String = entries.joinToString(";") { it.render() }
+
+    private fun isNativeFirst(order: String?): Boolean {
+        val first = order?.split(',')?.firstOrNull()?.trim()?.lowercase() ?: return false
+        return first == "n" || first == "native"
+    }
+
+    private fun isSignature(e: Entry): Boolean =
+        e.keys.size == 1 &&
+            PREFER_GAME_FOLDER.any { it.equals(e.keys[0], ignoreCase = true) } &&
+            e.order?.replace(" ", "")?.lowercase() == SIGNATURE
+
+    fun isEnabled(overrides: String, dll: String): Boolean {
+        if (overrides.isBlank()) return false
+        return parse(overrides).any { it.has(dll) && isNativeFirst(it.order) }
+    }
+
+    fun isEnabled(overrides: String, dlls: List<String>): Boolean =
+        dlls.isNotEmpty() && dlls.all { isEnabled(overrides, it) }
+
+    /** Turn a single [dll] native-first, splitting it out of any group it shared. */
+    fun enable(overrides: String, dll: String): String {
+        val entries = parse(overrides)
+        val idx = entries.indexOfFirst { it.has(dll) }
+        if (idx < 0) {
+            entries += Entry(listOf(dll), SIGNATURE)
+        } else {
+            val existing = entries[idx]
+            if (!isNativeFirst(existing.order)) {
+                if (existing.keys.size == 1) {
+                    entries[idx] = Entry(listOf(dll), SIGNATURE)
+                } else {
+                    entries[idx] = existing.copy(keys = existing.keys.filterNot { it.equals(dll, ignoreCase = true) })
+                    entries += Entry(listOf(dll), SIGNATURE)
+                }
+            }
+        }
+        return render(entries)
+    }
+
+    fun enable(overrides: String, dlls: List<String>): String =
+        dlls.fold(overrides) { acc, dll -> enable(acc, dll) }
+
+    /** Turn a single [dll] back off, restoring what [baseline] said about it (a hand-written
+     * builtin-first entry we split apart comes back intact). */
+    fun disable(overrides: String, baseline: String, dll: String): String {
+        val entries = parse(overrides).mapNotNull { e ->
+            if (!e.has(dll)) e
+            else e.keys.filterNot { it.equals(dll, ignoreCase = true) }
+                .takeIf { it.isNotEmpty() }?.let { e.copy(keys = it) }
+        }.toMutableList()
+        parse(baseline).firstOrNull { it.has(dll) }?.let { b ->
+            if (entries.none { it.has(dll) }) entries += Entry(listOf(dll), b.order)
+        }
+        return render(entries)
+    }
+
+    fun disable(overrides: String, baseline: String, dlls: List<String>): String =
+        dlls.fold(overrides) { acc, dll -> disable(acc, baseline, dll) }
+
+    /** Everything except our own signature entries: what switching off restores to. */
+    fun baselineOf(overrides: String): String =
+        render(parse(overrides).filterNot { isSignature(it) })
+}
+
 @Composable
 private fun SetupEditor.WineSection(model: LibraryViewModel, host: Host) {
+    // Prefer game-folder DLLs, on top: a view over WINEDLLOVERRIDES (see DllOverrides), per-DLL rows
+    // for the DLLs this game's folder actually ships (shortcuts only; containers get the master switch)
+    val overrides = Parts.read("envVars", this[O.variables])[DllOverrides.VAR].orEmpty()
+    val baseline = DllOverrides.baselineOf(overrides)
+    val foundDlls by produceState<List<String>>(emptyList(), setup.gameId) {
+        val game = if (setup.isGame) model.games?.firstOrNull { it.id == setup.gameId } else null
+        val dir = game?.program?.parentFile
+        value = if (dir == null) emptyList() else withContext(Dispatchers.IO) {
+            runCatching {
+                dir.listFiles().orEmpty()
+                    .filter { it.isFile && it.extension.equals("dll", ignoreCase = true) }
+                    .map { it.nameWithoutExtension.lowercase() }
+                    .filter { it in DllOverrides.PREFER_GAME_FOLDER }
+                    .distinct().sorted()
+            }.getOrDefault(emptyList())
+        }
+    }
+    val masterScope = if (foundDlls.isNotEmpty()) foundDlls else DllOverrides.PREFER_GAME_FOLDER
+    val allOn = DllOverrides.isEnabled(overrides, masterScope)
+    val anyOn = masterScope.any { DllOverrides.isEnabled(overrides, it) }
+    SettingsGroup("Game folder DLLs") {
+        SettingRow(
+            "Prefer game-folder DLLs",
+            detail = "Loads the game's own copies of " + DllOverrides.PREFER_GAME_FOLDER.joinToString(", ") +
+                " instead of Wine's. Needed by many wrappers and mod loaders. Graphics DLLs are never included - DXVK/VKD3D own those.",
+            icon = Icons.Folder,
+            trailing = {
+                Toggle(allOn) { on ->
+                    val next = if (on) DllOverrides.enable(overrides, masterScope)
+                    else DllOverrides.disable(overrides, baseline, masterScope)
+                    set(Option("envVars", DllOverrides.VAR), next)
+                }
+            },
+        )
+        if (foundDlls.isNotEmpty()) {
+            SettingRow("Detected in the game folder - toggle each individually:", trailing = {})
+            foundDlls.forEach { dll ->
+                SettingRow(
+                    dll, icon = Icons.Package,
+                    trailing = {
+                        Toggle(DllOverrides.isEnabled(overrides, dll)) { on ->
+                            val next = if (on) DllOverrides.enable(overrides, dll)
+                            else DllOverrides.disable(overrides, baseline, dll)
+                            set(Option("envVars", DllOverrides.VAR), next)
+                        }
+                    },
+                )
+            }
+        }
+        if (anyOn && !allOn) Text(
+            "Some game-folder DLLs on - see below.",
+            Modifier.padding(start = 16.dp, top = 4.dp, bottom = 8.dp), color = Amber, style = MaterialTheme.typography.labelSmall,
+        )
+    }
     SettingsGroup("Take from Microsoft instead of Wine") {
         this@WineSection.choices.componentIds.forEach { Switch(this@WineSection.choices.componentName(it), O.component(it), icon = Icons.Package) }
     }
@@ -1107,6 +1265,7 @@ private fun SetupEditor.VariableDialog(existing: String?, was: String) {
                     set(O.variables, Parts.write("envVars", Parts.read("envVars", this@VariableDialog[O.variables]) - existing))
                     close()
                 }
+
                 GlassButton("Cancel", onClick = ::close)
                 AccentButton("Save", enabled = name.isNotEmpty()) {
                     set(Option("envVars", name), value)
@@ -1125,5 +1284,21 @@ private fun SetupEditor.VariableDialog(existing: String?, was: String) {
             Spacer(Modifier.height(10.dp))
         }
         GlassField(value, { value = it.filter { c -> !c.isWhitespace() } }, "Value")
+    }
+}
+
+@Composable
+private fun SetupEditor.DirectAudioSection() {
+    val ms = this[O.directMs].toFloatOrNull()?.coerceIn(4f, 100f) ?: 12f
+    SettingsGroup("Direct Audio") {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Less latency, more crackles", color = InkSoft, style = MaterialTheme.typography.bodySmall)
+                Text("More latency, fewer crackles", color = InkSoft, style = MaterialTheme.typography.bodySmall)
+            }
+            GlassSlider(value = ms, onChange = { set(O.directMs, it.toInt().toString()) }, range = 4f..100f)
+        }
+        Switch("Adaptive buffer", O.directAdaptive, "Adds a little delay only if sound starts to crackle. Turn off to keep the delay set above", icon = Icons.Speaker)
+        Switch("Microphone", O.directMic, "Lets games record from the phone's microphone", icon = Icons.Mic)
     }
 }

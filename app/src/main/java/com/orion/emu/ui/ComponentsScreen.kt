@@ -152,7 +152,7 @@ fun ComponentsScreen(model: LibraryViewModel, host: Host) {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     tabs.forEachIndexed { index, title ->
                         Box(
-                            Modifier.padStart(index == chosen).pressable(role = Role.Tab) {
+                            Modifier.padStart(index == chosen).pressable(role = Role.Tab, focusShape = CircleShape) {
                                 chosen = index
                                 term = ""
                                 scope.launch { list.scrollToItem(0) }
@@ -186,9 +186,6 @@ fun ComponentsScreen(model: LibraryViewModel, host: Host) {
                                 })
                             }
                         }
-                    }
-                    if (found.bundled.isNotEmpty()) item(key = "bundled") {
-                        SettingsGroup("Comes with Orion", wide) { found.bundled.forEach { SettingRow(it, icon = Icons.Cube, mark = bundledMark(kind, it)) } }
                     }
                     item(key = "from") {
                         SettingsGroup(null, wide) {
@@ -238,7 +235,6 @@ fun ComponentsScreen(model: LibraryViewModel, host: Host) {
                             }
                         }
                     }
-                    if (found.bundled.isNotEmpty()) item(key = "bundled") { SettingsGroup("Comes with Orion", wide) { found.bundled.forEach { SettingRow(BundledTurnip.title(it), detail = BundledTurnip.about(it), icon = Icons.Check) } } }
                     item(key = "from") {
                         SettingsGroup(null, wide) {
                             SettingRow("Download from", value = model.driverSource?.title.orEmpty(), icon = Icons.Globe, onClick = { choosingDrivers = true })
@@ -318,9 +314,10 @@ fun ComponentsScreen(model: LibraryViewModel, host: Host) {
         }
     }
     if (choosingSource) GlassDialog("Download from", { choosingSource = false }) {
-        PackageSource.entries.forEach { source ->
+        // Orion's own list stands first; which one is chosen does not change
+        PackageSource.entries.sortedByDescending { it == PackageSource.ORION }.forEach { source ->
             val own = source == PackageSource.OWN
-            SettingRow(source.title, Modifier.padStart(source == model.packageSource), detail = if (own) model.packages.ownAddress.ifEmpty { source.about } else source.about, trailing = { Tick(source == model.packageSource) }, onClick = {
+            SettingRow(source.title, Modifier.padStart(source == model.packageSource), tag = if (source == PackageSource.ORION) "Official" else null, detail = if (own) model.packages.ownAddress.ifEmpty { source.about } else source.about, trailing = { Tick(source == model.packageSource) }, onClick = {
                 choosingSource = false
                 term = ""
                 if (own) typingAddress = true else model.chooseSource(source)

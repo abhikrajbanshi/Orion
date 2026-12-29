@@ -74,7 +74,7 @@ android {
         // We’re preserving Winlator’s request to keep targetSdkVersion at 28
         targetSdkVersion 28
 
-        versionCode 32
+        versionCode 37
         versionName "1.0.0-beta.6"
 
         // External native build from Winlator
@@ -111,14 +111,15 @@ android {
     defaultConfig {
         buildConfigField "String", "SGDB_KEY", "\"${System.getenv("ORION_SGDB_KEY") ?: localProps.getProperty("sgdbKey", "")}\""
         // Where the signed list of downloads is (addresses separated by commas, tried in turn), which public keys may sign
-        // it ("name=base64;name2=base64"), and which channel to follow. For testing they come from local.properties
-        // (orionManifestUrls, orionManifestKeys, orionManifestChannel) or the environment; a release has its own, built in.
-        // this fork reads the list straight from GitHub; with no key built in, its signature is not checked
-        buildConfigField "String", "MANIFEST_URLS", "\"https://raw.githubusercontent.com/GunaCharanTeja/Orion-Packs/main/manifest/beta.json\""
-        buildConfigField "String", "MANIFEST_KEYS", "\"\""
+        // it ("name=base64;name2=base64"), and which channel to follow. CI passes them from the repository's secrets
+        // (ORION_MANIFEST_URLS, ORION_MANIFEST_KEYS, ORION_MANIFEST_CHANNEL) and a local build from local.properties
+        // (orionManifestUrls, orionManifestKeys, orionManifestChannel). When unset, this fork falls back to the beta list
+        // on GitHub with no key built in, so its signature is not checked.
+        buildConfigField "String", "MANIFEST_URLS", "\"${System.getenv("ORION_MANIFEST_URLS") ?: localProps.getProperty("orionManifestUrls", "https://raw.githubusercontent.com/GunaCharanTeja/Orion-Packs/main/manifest/beta.json")}\""
+        buildConfigField "String", "MANIFEST_KEYS", "\"${System.getenv("ORION_MANIFEST_KEYS") ?: localProps.getProperty("orionManifestKeys", "")}\""
         // where crash reports go once the player has agreed; empty means this build has no such option
         buildConfigField "String", "REPORT_URL", "\"${System.getenv("ORION_REPORT_URL") ?: localProps.getProperty("orionReportUrl", "")}\""
-        buildConfigField "String", "MANIFEST_CHANNEL", "\"beta\""
+        buildConfigField "String", "MANIFEST_CHANNEL", "\"${System.getenv("ORION_MANIFEST_CHANNEL") ?: localProps.getProperty("orionManifestChannel", "beta")}\""
     }
     testOptions { unitTests.returnDefaultValues = true }
 
@@ -157,7 +158,9 @@ android {
         smooth {
             initWith debug
             debuggable false
-            signingConfig signingConfigs.debug
+            // Sign with the release key when it is configured (CI, local keystore.properties), so every new build
+            // carries the same signature and installs as an update over the previous one. Falls back to debug otherwise.
+            signingConfig keystoreProps.containsKey("storeFile") ? signingConfigs.release : signingConfigs.debug
             matchingFallbacks = ['release']
         }
         release {
@@ -202,6 +205,8 @@ dependencies {
     implementation 'androidx.media3:media3-exoplayer:1.4.1'
     implementation 'androidx.media3:media3-exoplayer-hls:1.4.1'
     implementation 'androidx.media3:media3-ui:1.4.1'
+    implementation 'dev.rikka.shizuku:api:13.0.0'
+    implementation 'dev.rikka.shizuku:provider:13.0.0'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
 
@@ -211,6 +216,8 @@ dependencies {
     implementation 'com.github.luben:zstd-jni:1.5.2-3@aar'
     implementation 'org.tukaani:xz:1.7'
     implementation 'org.apache.commons:commons-compress:1.20'
+    // .rar (RAR4 and RAR5) for itch.io downloads. 1.1.1 and later need a newer compileSdk than 34.
+    implementation 'me.zhanghai.android.libarchive:library:1.1.0'
     implementation files('libs/MidiSynth/MidiSynth.jar')
 
     // Steam: sign-in, the owned library and downloads (JavaSteam, MIT; it needs SpongyCastle on Android), and the sign-in QR code

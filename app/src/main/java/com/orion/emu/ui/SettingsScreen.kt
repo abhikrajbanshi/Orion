@@ -1,5 +1,10 @@
 package com.orion.emu.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.layout.Row
 import com.orion.emu.core.LosslessManager
 import com.orion.emu.core.StringUtils
@@ -27,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import com.orion.emu.i18n.Text
 import com.orion.emu.i18n.counted
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -40,6 +46,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.orion.emu.hud.ShizukuAccess
+import rikka.shizuku.Shizuku
+
+private const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
+
+private fun openShizuku(context: android.content.Context) {
+    val manager = context.packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)
+    if (manager != null) {
+        context.startActivity(manager)
+        return
+    }
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/")))
+    } catch (error: ActivityNotFoundException) {
+        Toast.makeText(context, "Install Shizuku to enable system readings", Toast.LENGTH_SHORT).show()
+    }
+}
 
 /** What the Steam line says under its name: how to begin, or what the signed-in account has. */
 private fun steamLine(steam: SteamModel): String {
@@ -67,6 +93,9 @@ fun SettingsScreen(model: LibraryViewModel, host: Host, landscape: Boolean, padd
     var logRevision by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var shizukuRunning by remember { mutableStateOf(false) }
+    var shizukuGranted by remember { mutableStateOf(false) }
     val losslessStatus = remember(losslessRevision) { LosslessManager.status(context) }
     val logs = remember(logRevision) { File(OrionFolder(context).path(), "logs").listFiles { file -> file.isFile }.orEmpty().toList() }
     val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty() }
@@ -74,8 +103,40 @@ fun SettingsScreen(model: LibraryViewModel, host: Host, landscape: Boolean, padd
     val steam: SteamModel = viewModel()
     val gog: GogModel = viewModel()
     val epic: EpicModel = viewModel()
+    val itch: ItchModel = viewModel()
     val installs by SteamDownloads.installs.collectAsState()
     LaunchedEffect(installs) { steam.reload() }
+    DisposableEffect(context, lifecycleOwner) {
+        val refresh = {
+            shizukuRunning = ShizukuAccess.isRunning()
+            shizukuGranted = shizukuRunning && ShizukuAccess.hasPermission()
+        }
+        val binderReceived = Shizuku.OnBinderReceivedListener { refresh() }
+        val binderDead = Shizuku.OnBinderDeadListener {
+            shizukuRunning = false
+            shizukuGranted = false
+        }
+        val permissionResult = Shizuku.OnRequestPermissionResultListener { requestCode, result ->
+            if (requestCode == ShizukuAccess.REQUEST_CODE) {
+                shizukuRunning = ShizukuAccess.isRunning()
+                shizukuGranted = shizukuRunning && result == PackageManager.PERMISSION_GRANTED
+            }
+        }
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refresh()
+        }
+        Shizuku.addBinderReceivedListener(binderReceived)
+        Shizuku.addBinderDeadListener(binderDead)
+        Shizuku.addRequestPermissionResultListener(permissionResult)
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        refresh()
+        onDispose {
+            Shizuku.removeBinderReceivedListener(binderReceived)
+            Shizuku.removeBinderDeadListener(binderDead)
+            Shizuku.removeRequestPermissionResultListener(permissionResult)
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+        }
+    }
 
     val list = rememberLazyListState()
     PinnedPage(padding, scrolled = { list.canScrollBackward }, header = { ScreenTitle("Settings", modifier = Modifier.widthIn(max = 620.dp)) }) { inner ->
@@ -93,6 +154,17 @@ fun SettingsScreen(model: LibraryViewModel, host: Host, landscape: Boolean, padd
                     detail = epic.reading ?: epic.games?.takeIf { epic.account != null && it.isNotEmpty() }?.let { counted(it.size, "game", "games") }
                         ?: "Sign in to bring your games into the library",
                 )
+                SettingRow(
+                    "itch.io", icon = Icons.Itch, onClick = { model.open(Screen.Itch) }, value = itch.account,
+                    detail = itch.reading ?: itch.games?.takeIf { itch.account != null && it.isNotEmpty() }?.let { counted(it.size, "game", "games") }
+                        ?: "Sign in or browse free Windows games",
+                )
+            }
+        }
+        item {
+            SettingsGroup(null, Modifier.widthIn(max = 620.dp)) {
+                SettingRow("Orion settings", detail = "Playing, mouse, presets, sound and files", onClick = { model.open(Screen.Preferences) }, icon = Icons.Sliders)
+                SettingRow("Storage", detail = "Space on this phone, SD cards and USB drives", onClick = { model.open(Screen.Storage) }, icon = Icons.Disk)
             }
         }
         item {
@@ -103,9 +175,8 @@ fun SettingsScreen(model: LibraryViewModel, host: Host, landscape: Boolean, padd
                     icon = Icons.Wine,
                 )
                 SettingRow("Components", detail = "Wine, Direct3D, emulator and graphics packages", onClick = { model.open(Screen.Components) }, icon = Icons.Package)
-                SettingRow("Orion settings", detail = "Playing, mouse, presets, sound and files", onClick = { model.open(Screen.Preferences) }, icon = Icons.Sliders)
                 SettingRow("Frame Gen (Lossless.dll)", detail = losslessStatus.detail, onClick = { losslessNote = null; losslessDialog = true }, icon = Icons.Bolt)
-                SettingRow("Backup and restore", detail = "Keep your library and settings through a reinstall", onClick = { model.open(Screen.Backup) }, icon = Icons.Save)
+                SettingRow("Backup and restore", detail = "Back up to .zip files or restore in Orion/SetupBackup", onClick = { model.open(Screen.Backup) }, icon = Icons.Save)
             }
         }
         item {
@@ -115,7 +186,7 @@ fun SettingsScreen(model: LibraryViewModel, host: Host, landscape: Boolean, padd
                         online = it
                         model.library.onlineArt = it
                     }
-                }, icon = Icons.Globe)
+                }, icon = Icons.Globe, focusToggleAtTrailing = true)
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconTile(Icons.Film)
@@ -132,6 +203,43 @@ fun SettingsScreen(model: LibraryViewModel, host: Host, landscape: Boolean, padd
                     "Look for missing covers", icon = Icons.Sync, onClick = if (model.coverSearch != null) null else ({ model.refetchAll() }),
                     detail = model.coverSearch?.let { "Looking… $it" } ?: "Games without a store cover are searched for again",
                 )
+            }
+        }
+        item {
+            SettingsGroup("Shizuku features", Modifier.widthIn(max = 620.dp)) {
+                val status = when {
+                    shizukuGranted -> "Connected"
+                    shizukuRunning -> "Grant access"
+                    else -> "Not paired"
+                }
+                val detail = when {
+                    shizukuGranted -> "System load and temperature readings are available"
+                    shizukuRunning -> "Tap to allow Orion to read system metrics"
+                    else -> "Pair Shizuku with wireless debugging to unlock new features"
+                }
+                SettingRow(
+                    "Connect to Shizuku",
+                    detail = detail,
+                    value = status,
+                    onClick = {
+                        if (shizukuRunning && !shizukuGranted) Shizuku.requestPermission(ShizukuAccess.REQUEST_CODE)
+                        else openShizuku(context)
+                    },
+                    mark = Mark.SHIZUKU,
+                    iconLit = shizukuGranted,
+                )
+            }
+        }
+        item {
+            SettingsGroup("Downloads", Modifier.widthIn(max = 620.dp)) {
+                val context = androidx.compose.ui.platform.LocalContext.current
+                var faster by remember { mutableStateOf(com.orion.emu.library.Downloader.parallel) }
+                SettingRow("Faster downloads", detail = "Uses several connections for big files. May not help on every network", trailing = {
+                    Toggle(faster) {
+                        faster = it
+                        com.orion.emu.library.Downloader.choose(context, it)
+                    }
+                }, icon = Icons.Sync, focusToggleAtTrailing = true)
             }
         }
         item {
@@ -169,9 +277,25 @@ fun SettingsScreen(model: LibraryViewModel, host: Host, landscape: Boolean, padd
                 )
                 SettingRow("Snowfall", detail = "Snow drifting over the screens; off when the phone saves battery", trailing = {
                     Toggle(model.snowfall) { model.showSnowfall(it) }
-                }, icon = Icons.Sun)
+                }, icon = Icons.Sun, focusToggleAtTrailing = true)
                 SettingRow("Orion in the sky", detail = "Where it stands now, and a whole day of it", icon = Icons.Constellation, onClick = { sky = true })
                 SettingRow("Credits and licences", detail = "Built on Winlator; game detection adapted from DroidDeck", onClick = { credits = true }, icon = Icons.Heart)
+                var clearingCache by remember { mutableStateOf(false) }
+                var cleared by remember { mutableStateOf<String?>(null) }
+                SettingRow("Clear cache", detail = cleared ?: "Temporary files, and covers and info of games not installed", onClick = { clearingCache = true }, icon = Icons.Trash)
+                if (clearingCache) GlassDialog(
+                    "Clear cache?", { clearingCache = false },
+                    actions = {
+                        ButtonRow {
+                            GlassButton("Cancel") { clearingCache = false }
+                            GlassButton("Clear", tint = Danger) {
+                                clearingCache = false
+                                cleared = "Clearing…"
+                                model.clearCache { cleared = it }
+                            }
+                        }
+                    },
+                ) { SettingRow("Installed games, saves and downloads stay", detail = "Covers and info come back when you see them again", trailing = {}) }
             }
         }
     }
@@ -351,7 +475,7 @@ private val CREDITS = listOf(
     "Orion FG, built on ZeroFG" to "Frame generation: the frames between the game's own · ZeroFG by hy300leosquizz and contributors · Apache-2.0 or GPL-2.0-or-later, used under Apache-2.0; changed for Orion (Orion FG: half-precision shaders, cost tiers and pacing for Mali and Adreno)",
     "LSFG Native, WFG & Win-FG Native (Bannerlator)" to "Additional frame-generation engines ported from The412Banner/Bannerlator: LSFG Native (GPL-3.0-or-later, lsfg-vk & Eden Emulator Project, DXVK DXBC translator under zlib; uses user's own Lossless.dll), WFG (MIT, qwertypower / DEVAR Entertainment LLC, based on OpenCV DISOpticalFlow), Win-FG Native (MIT / AMD FidelityFX Optical Flow)",
     "Snapdragon GSR and AMD FSR" to "Screen upscaling and sharpening · BSD-3-Clause and MIT",
-    "PulseAudio and Oboe" to "Sound · LGPL-2.1 or later and Apache-2.0",
+    "PulseAudio 13.0 & DirectAudio (Bannerlator)" to "Sound · PulseAudio 13.0 with module-aaudio-sink & pasink (LGPL-2.1 or later) and DirectAudio (Wine AAudio driver)",
     "SONiVOX EAS wavetable" to "MIDI instruments, © 1993 Sonic Network, Inc. · CC BY 3.0",
     "OpenXR SDK and Vulkan validation layer" to "The Khronos Group · Apache-2.0",
     "Inter" to "Typeface · SIL Open Font License 1.1",

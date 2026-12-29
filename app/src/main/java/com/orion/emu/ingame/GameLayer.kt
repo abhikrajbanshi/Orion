@@ -94,6 +94,7 @@ class GameLayer(private val activity: AppCompatActivity, private val view: Compo
     private val menuPad = MenuPad()
 
     init {
+        activeLayer = this
         val root = activity.window.decorView
         root.setViewTreeLifecycleOwner(activity)
         root.setViewTreeViewModelStoreOwner(activity)
@@ -122,7 +123,7 @@ class GameLayer(private val activity: AppCompatActivity, private val view: Compo
         val id = shortcut?.getExtra("uuid").orEmpty()
         val store = LibraryStore(File(activity.filesDir, "library"))
         fun art(kind: LibraryStore.Art) = if (id.isEmpty()) null else store.art(id, kind)
-        val hero = art(LibraryStore.Art.HERO) ?: art(LibraryStore.Art.WIDE) ?: art(LibraryStore.Art.COVER)
+        val hero = art(LibraryStore.Art.WIDE) ?: art(LibraryStore.Art.HERO) ?: art(LibraryStore.Art.COVER)
         show(Launch(shortcut?.name ?: title, hero, art(LibraryStore.Art.LOGO), status))
     }
 
@@ -294,9 +295,20 @@ class GameLayer(private val activity: AppCompatActivity, private val view: Compo
         }
     }
 
-    private companion object {
+    companion object {
+        @Volatile
+        private var activeLayer: GameLayer? = null
+
+        /** Sends background game notifications through Orion's glass notice instead of an Android toast. */
+        @JvmStatic
+        fun postNotice(title: String, text: String): Boolean {
+            val layer = activeLayer ?: return false
+            layer.notice(title, text)
+            return true
+        }
+
         /** In dp: how far right the menu reaches, and the deepest display it still fits under. */
-        const val MENU_REACH = 360
+        const val MENU_REACH = 320
         const val LOW = 90
         const val NEWS_MS = 5_500L
         const val NOTICE_MS = 3_000L

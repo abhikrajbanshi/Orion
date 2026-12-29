@@ -9,12 +9,14 @@ import com.orion.emu.container.Shortcut;
 import com.orion.emu.core.AppUtils;
 import com.orion.emu.core.GPUInformation;
 import com.orion.emu.core.RamBooster;
+import com.orion.emu.ingame.GameLayer;
 import com.orion.emu.xenvironment.EnvironmentComponent;
 
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
 import java.util.LinkedList;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -22,6 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public class RamBoosterComponent extends EnvironmentComponent {
     private static final String TAG = "RamBoosterComponent";
+    public static final String PROFILE_PRELAUNCH = "prelaunch";
     private final Container container;
     private final Shortcut shortcut;
     private ScheduledExecutorService executor;
@@ -134,11 +137,19 @@ public class RamBoosterComponent extends EnvironmentComponent {
         if (!isEnabled()) return;
 
         stopped = false;
+        String profile = getProfile();
+        Log.i(TAG, "RamBooster started. Profile: " + profile);
+
+        if (PROFILE_PRELAUNCH.equals(profile)) {
+            Log.i(TAG, "Pre-launch trim: clearing background apps once at launch.");
+            triggerBoost(35.0, 1500);
+            return;
+        }
+
         executor = Executors.newSingleThreadScheduledExecutor();
         executor.scheduleWithFixedDelay(this::checkMemory, 5, 2, TimeUnit.SECONDS);
-        Log.i(TAG, "RamBooster started. Profile: " + getProfile());
 
-        boolean isSmart = getProfile().equals("smart");
+        boolean isSmart = profile.equals("smart");
         if (isSmart) {
             Log.i(TAG, "Smart Auto: Executing Startup Pre-Flush to vacate background apps into zRAM.");
             triggerBoost(35.0, 2000);
@@ -376,10 +387,11 @@ public class RamBoosterComponent extends EnvironmentComponent {
         if (stopped) return;
         if (isBoosting.compareAndSet(false, true)) {
             if (isToastEnabled()) {
-                AppUtils.showToast(environment.getContext(), "RAM Booster: Boosting...");
+                notifyUser("RAM Booster", "Boosting...");
             }
 
-            Executors.newSingleThreadExecutor().execute(() -> {
+            ExecutorService boostExecutor = Executors.newSingleThreadExecutor();
+            boostExecutor.execute(() -> {
                 try {
                     if (stopped) return;
                     Context context = environment.getContext();
@@ -429,14 +441,14 @@ public class RamBoosterComponent extends EnvironmentComponent {
                         saturatedCounter = 0;
                         Log.i(TAG, "Boost Result: Freed " + gainMB + "MB");
                         if (!stopped && isToastEnabled()) {
-                            AppUtils.showToast(environment.getContext(), "RAM Booster: +" + gainMB + "MB");
+                            notifyUser("RAM Booster", "+" + gainMB + " MB freed");
                         }
                     } else {
                         saturatedCounter++;
                         if (saturatedCounter >= 4 || (currentUsage >= 88 && saturatedCounter >= 2)) {
                             saturationBackoff = System.currentTimeMillis() + 300000;
                             if (!stopped && isToastEnabled()) {
-                                AppUtils.showToast(environment.getContext(), "RAM Booster: Max Reached (Saturated)");
+                                notifyUser("RAM Booster", "Memory limit reached");
                             }
                         }
                     }
@@ -446,6 +458,13 @@ public class RamBoosterComponent extends EnvironmentComponent {
                     isBoosting.set(false);
                 }
             });
+            boostExecutor.shutdown();
+        }
+    }
+
+    private void notifyUser(String title, String text) {
+        if (!GameLayer.postNotice(title, text)) {
+            AppUtils.showToast(environment.getContext(), title + ": " + text);
         }
     }
 }

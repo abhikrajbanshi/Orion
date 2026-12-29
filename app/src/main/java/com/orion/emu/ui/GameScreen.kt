@@ -91,7 +91,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private enum class Sheet { NONE, MENU, CONTAINER, RESOLUTION, LIMIT, WRAPPER, DXML_NOTICE, DXML_NEEDS_ORION, CONTROLS, ARGUMENTS, SEARCH, RENAME, REMOVE, DELETE, TRAILER, FORGET, DXML_OVERLAY, DXVK_OVERLAY, DRIVE, TAGS, COLLECTIONS }
+private enum class Sheet { NONE, MENU, CONTAINER, RESOLUTION, LIMIT, WRAPPER, DXML_NOTICE, DXML_NEEDS_ORION, CONTROLS, ARGUMENTS, SEARCH, RENAME, REMOVE, DELETE, TRAILER, FORGET, DXML_OVERLAY, DXVK_OVERLAY, DRIVE, PATH, CUSTOM, TAGS, COLLECTIONS }
 
 /** The parts of a game's page that are read from files. */
 class PageFacts(val settings: GameSettings?, val achievements: String?, val offline: SteamOffline.State?, val backups: Int?, val place: GamePlace) {
@@ -136,6 +136,8 @@ fun GameScreen(model: LibraryViewModel, host: Host, id: String, landscape: Boole
     }
 
     val settings by produceState(model.facts(game.id)?.settings, game.id, model.revision) { value = if (game.pending != null) null else withContext(Dispatchers.IO) { model.library.settings(game) } }
+    // this page's pictures and size go ahead of the rest of the library
+    LaunchedEffect(game.id) { model.visit(game) }
     var installing by remember { mutableStateOf(false) }
     // a YouTube video is only ever shown in YouTube's own player, never behind the title
     val youTube = VideoLink.youTubeId(game.info.trailer)
@@ -255,6 +257,7 @@ private fun Tall(model: LibraryViewModel, host: Host, game: Game, settings: Game
             Spacer(Modifier.height(16.dp))
             PlayButton(model, host, game, Modifier.fillMaxWidth())
             Spacer(Modifier.height(22.dp))
+            StoreAbout(model, game)
             Panel(model, host, game, settings, onSheet)
         }
     }
@@ -301,7 +304,12 @@ private fun Wide(model: LibraryViewModel, host: Host, game: Game, settings: Game
                 Spacer(Modifier.height(12.dp))
                 val side = rememberScrollState()
                 Column(Modifier.weight(1f).fadingEdges(side).verticalScroll(side)) {
-                    CompositionLocalProvider(LocalCard provides Color(0xA6070708)) { Panel(model, host, game, settings, onSheet) }
+                    CompositionLocalProvider(
+                        LocalCard provides if (ExpressiveLook) ExpressiveCardSurface else Color(0xA6070708),
+                    ) {
+                        StoreAbout(model, game)
+                        Panel(model, host, game, settings, onSheet)
+                    }
                 }
             }
         }
@@ -498,7 +506,7 @@ private fun Panel(model: LibraryViewModel, host: Host, game: Game, settings: Gam
                 "Play offline", icon = Icons.Offline,
                 onClick = { gogOffline = !gogOffline; com.orion.emu.library.StoreOffline.set(gogContext, "gog", gogProduct, gogOffline) },
                 detail = if (gogOffline) "No contact with GOG when it starts or ends: saves are not synced" else "Saves are synced with GOG when it starts and ends",
-                trailing = { Toggle(gogOffline) { gogOffline = it; com.orion.emu.library.StoreOffline.set(gogContext, "gog", gogProduct, it) } },
+                trailing = { Toggle(gogOffline) { gogOffline = it; com.orion.emu.library.StoreOffline.set(gogContext, "gog", gogProduct, it) } }, focusToggleAtTrailing = true,
             )
             BackupsRow(model, game)
             com.orion.emu.library.StoreInstalls.of(gogContext, game).let { StoreInstallRows(model, game, it ?: return@let) }
@@ -520,7 +528,7 @@ private fun Panel(model: LibraryViewModel, host: Host, game: Game, settings: Gam
                 "Play offline", icon = Icons.Offline,
                 onClick = { offline = !offline; com.orion.emu.epic.EpicLaunch.setOffline(gogContext, epicManaged.key, offline) },
                 detail = if (offline) "Starts without signing in to Epic: no online features" else "Starts signed in to Epic, so online features and achievements work",
-                trailing = { Toggle(offline) { offline = it; com.orion.emu.epic.EpicLaunch.setOffline(gogContext, epicManaged.key, it) } },
+                trailing = { Toggle(offline) { offline = it; com.orion.emu.epic.EpicLaunch.setOffline(gogContext, epicManaged.key, it) } }, focusToggleAtTrailing = true,
             )
             BackupsRow(model, game)
             StoreInstallRows(model, game, epicManaged)
@@ -539,6 +547,9 @@ private fun Panel(model: LibraryViewModel, host: Host, game: Game, settings: Gam
             onClick = { onSheet(Sheet.CONTAINER) },
             icon = Icons.Wine,
         )
+        if (game.steamApp == null && game.shortcut.isFile) {
+            SettingRow("Change path", detail = game.program?.parentFile?.path ?: "The program is not there", onClick = { onSheet(Sheet.PATH) }, icon = Icons.Folder)
+        }
         when (rememberPlace(model, game)) {
             GamePlace.OUTSIDE -> SettingRow(
                 "Move to drive C", detail = "Its files are outside Orion", onClick = { onSheet(Sheet.DRIVE) }, icon = Icons.Disk,
@@ -558,14 +569,14 @@ private fun Panel(model: LibraryViewModel, host: Host, game: Game, settings: Gam
             if (settings.engine != null) SettingRow(
                 "Start at this resolution", detail = "Passed to ${settings.engine.title} when the game starts",
                 trailing = { Toggle(settings.tellResolution) { model.saveSettings(game, settings, settings.copy(tellResolution = it)) } },
-                icon = Icons.Begin,
+                icon = Icons.Begin, focusToggleAtTrailing = true,
             )
             SettingRow("Direct3D", value = wrapperName(settings.wrapper), onClick = { onSheet(Sheet.WRAPPER) }, icon = Icons.Cube)
             if (settings.wrapper != "wined3d") SettingRow("Frame limit", value = limitText(settings.frameLimit), onClick = { onSheet(Sheet.LIMIT) }, icon = Icons.Gauge, variable = if (dxml) "DXMALI_FRAME_LIMIT" else "DXVK_FRAME_RATE")
             val flipOverlay = { model.saveSettings(game, settings, settings.copy(overlay = !settings.overlay)) }
             SettingRow("Orion HUD", detail = "Frame rate, processor and graphics", onClick = flipOverlay, trailing = {
                 Toggle(settings.overlay) { flipOverlay() }
-            }, icon = Icons.Levels)
+            }, icon = Icons.Levels, focusToggleAtTrailing = true)
             if (dxml) SettingRow("DXML HUD", value = dxmlOverlayText(settings.dxmlOverlay), onClick = { onSheet(Sheet.DXML_OVERLAY) }, icon = Icons.Eye, variable = "DXMALI_HUD  DXMALI_HUD_THEME")
             if (settings.wrapper.contains("dxvk")) SettingRow("DXVK HUD", value = DxvkOverlay.summary(settings.dxvkOverlay), onClick = { onSheet(Sheet.DXVK_OVERLAY) }, icon = Icons.Eye, variable = "DXVK_HUD")
             val profiles = remember(model.revision) { model.library.controlProfiles() }
@@ -633,7 +644,7 @@ private fun Sheets(model: LibraryViewModel, host: Host, game: Game, settings: Ga
                 }, icon = Icons.Save)
                 SettingRow("Remove from library", detail = "The game's files stay on the phone", onClick = { onSheet(Sheet.REMOVE) }, icon = Icons.Close)
                 SettingRow(
-                    "Delete from the phone", detail = if (game.steamApp != null || game.store == Store.GOG || game.store == Store.EPIC) "Uninstalls it and deletes its files" else "Deletes the game's folder for good",
+                    "Delete from the phone", detail = if (game.steamApp != null || game.store == Store.GOG || game.store == Store.EPIC || game.store == Store.ITCH) "Uninstalls it and deletes its files" else "Deletes the game's folder for good",
                     onClick = { onSheet(Sheet.DELETE) }, icon = Icons.Trash,
                 )
             }
@@ -645,22 +656,31 @@ private fun Sheets(model: LibraryViewModel, host: Host, game: Game, settings: Ga
         Sheet.RESOLUTION -> {
             val context = LocalContext.current
             // the sizes in the phone's own shape first: with them a game fills the whole screen
-            val fitting = remember { DeviceScreen.sizes(DeviceScreen.panel(context)) }
-            val automatic = remember { DeviceScreen.recommended(context) }
+            val panel = remember { DeviceScreen.panel(context) }
+            val perfSizes = remember { DeviceScreen.performanceSizes(panel) }
+            val fitting = remember { DeviceScreen.sizes(panel) }
             val standard = Container.DEFAULT_SCREEN_SIZE
-            val others = (listOfNotNull(settings?.resolution) + RESOLUTIONS).distinct().filter { it != DeviceScreen.AUTO && it != standard && it !in fitting }
+            val others = (listOfNotNull(settings?.resolution) + RESOLUTIONS).distinct()
+                .filter { it != DeviceScreen.AUTO && it != standard && it !in perfSizes && it !in fitting && it != CUSTOM_CHOICE }
                 .sortedBy { it.substringBefore('x').toIntOrNull() ?: 0 }
             ChoiceDialog(
-                "Resolution", (listOf(standard, DeviceScreen.AUTO) + fitting + others).distinct().map { it to resolutionText(it) }, settings?.resolution, close,
+                "Resolution",
+                ((listOf(standard) + perfSizes + fitting + others).distinct() + CUSTOM_CHOICE).map { it to if (it == CUSTOM_CHOICE) "Custom" else resolutionText(it) },
+                settings?.resolution, close,
                 detail = {
                     when (it) {
                         standard -> "The default"
-                        DeviceScreen.AUTO -> "${resolutionText(automatic)}, the shape of this screen"
+                        CUSTOM_CHOICE -> "Type your own width and height"
+                        in perfSizes -> "Performance · fills this screen with GSR 1 upscaling"
                         in fitting -> "Fills this screen"
                         else -> null
                     }
                 },
-            ) { picked -> save { it.copy(resolution = picked) } }
+            ) { picked -> if (picked == CUSTOM_CHOICE) onSheet(Sheet.CUSTOM) else save { it.copy(resolution = picked) } }
+        }
+        Sheet.CUSTOM -> CustomSizeDialog(DeviceScreen.panel(LocalContext.current), settings?.resolution?.takeIf { it != DeviceScreen.AUTO && it != CUSTOM_CHOICE }.orEmpty(), close) { typed ->
+            close()
+            save { it.copy(resolution = typed) }
         }
         Sheet.LIMIT -> {
             val offered = if (settings?.wrapper == "dxml") listOf("off", "auto", "30", "45", "60", "90", "120") else listOf("off", "30", "45", "60", "90", "120")
@@ -681,7 +701,7 @@ private fun Sheets(model: LibraryViewModel, host: Host, game: Game, settings: Ga
         Sheet.CONTROLS -> {
             val profiles = remember { model.library.controlProfiles() }
             ChoiceDialog<Int>("Touch controls", listOf(0 to "None") + profiles, settings?.controlsProfile ?: 0, close) { picked ->
-                save { it.copy(controlsProfile = picked.takeIf { id -> id > 0 }) }
+                save { it.copy(controlsProfile = picked.takeIf { id -> id != 0 }) }
             }
         }
         Sheet.ARGUMENTS -> TextDialog("Launch arguments", settings?.arguments.orEmpty(), "-windowed", "Save", close, allowEmpty = true) { text ->
@@ -718,6 +738,7 @@ private fun Sheets(model: LibraryViewModel, host: Host, game: Game, settings: Ga
         }
         Sheet.DELETE -> DeleteDialog(model, game, close)
         Sheet.DRIVE -> MoveDialog(model, game, close)
+        Sheet.PATH -> ChangePathDialog(game, close) { model.changePath(game, it) }
         Sheet.REMOVE -> GlassDialog(
             "Remove ${game.name}?", close,
             actions = {
@@ -764,7 +785,7 @@ private fun DeleteDialog(model: LibraryViewModel, game: Game, close: () -> Unit)
         fun line(text: String, color: Color = InkSoft) =
             Text(text, Modifier.padding(horizontal = 6.dp, vertical = 3.dp), color = color, style = MaterialTheme.typography.bodyMedium)
         when {
-            managed != null -> line("The game is uninstalled: its files are deleted from the phone and it goes back to your ${if (managed.store == Store.GOG) "GOG" else "Epic"} games, ready to download again. Saves kept inside containers stay.")
+            managed != null -> line("The game is uninstalled: its files are deleted from the phone and it goes back to your ${when (managed.store) { Store.GOG -> "GOG"; Store.ITCH -> "itch.io"; else -> "Epic" }} games, ready to download again. Saves kept inside containers stay.")
             steam -> line("The game is uninstalled: its files are deleted from the phone for good and its card leaves the library. Saves kept inside containers stay.")
             found == null -> Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.Center) {
                 CircularProgressIndicator(Modifier.size(26.dp), color = Amber, strokeWidth = 3.dp)
@@ -783,3 +804,5 @@ private fun DeleteDialog(model: LibraryViewModel, game: Game, close: () -> Unit)
 }
 
 private val RESOLUTIONS = listOf("640x360", "800x600", "854x480", "960x544", "1024x768", "1280x720", "1280x800", "1560x720", "1600x900", "1920x1080")
+
+private const val CUSTOM_CHOICE = "custom"

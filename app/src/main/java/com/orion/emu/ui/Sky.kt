@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableLongState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -135,11 +136,24 @@ object SkyClock {
 }
 
 /** The faint far stars, the same on every start. */
-private class Speck(val x: Float, val y: Float, val radius: Float, val color: Color)
+private class Speck(
+    val x: Float, val y: Float, val radius: Float, val color: Color,
+    val drift: Float, val phase: Double, val speed: Double,
+)
 
 private val FIELD = Random(1572).let { random ->
-    List(90) { Speck(random.nextFloat(), random.nextFloat(), 0.35f + random.nextFloat() * 0.55f, Color.White.copy(alpha = 0.05f + random.nextFloat() * random.nextFloat() * 0.28f)) }
+    List(90) {
+        Speck(
+            random.nextFloat(), random.nextFloat(), 0.35f + random.nextFloat() * 0.55f,
+            Color.White.copy(alpha = 0.05f + random.nextFloat() * random.nextFloat() * 0.28f),
+            drift = 0.004f + random.nextFloat() * 0.014f,
+            phase = random.nextDouble() * 2 * PI,
+            speed = 0.06 + random.nextDouble() * 0.12,
+        )
+    }
 }
+
+private const val TOP_STAR_BAND = 0.25f
 
 private const val PARALLAX_ENLARGED = 40_000.0
 
@@ -155,20 +169,38 @@ private fun colourOf(kelvin: Double): Color {
     return lerp(Color(part(red), part(green), part(blue)), Color.White, 0.28f)
 }
 
-/** Black, and a breath of warm light at the top. Drawn once per size. */
-private fun Modifier.backdrop(): Modifier = drawWithCache {
+/** Black, and a breath of warm light at the top, with a slow-moving field of faint stars. */
+private fun Modifier.backdrop(accent: Color, frame: MutableLongState? = null): Modifier = drawWithCache {
     val warmth = Offset(size.width * 0.08f, -size.height * 0.06f)
     val reach = maxOf(size.width, size.height) * 0.46f
-    val glow = Brush.radialGradient(listOf(Color(0x1FFF9D52), Color(0x08FF9D52), Color.Transparent), warmth, reach)
+    val glow = Brush.radialGradient(listOf(accent.copy(alpha = 0.12f), accent.copy(alpha = 0.03f), Color.Transparent), warmth, reach)
     onDrawBehind {
         drawRect(Night)
         drawCircle(glow, reach, warmth)
-        FIELD.forEach { drawCircle(it.color, it.radius.dp.toPx(), Offset(size.width * it.x, size.height * it.y)) }
+        val seconds = frame?.longValue?.div(1_000_000_000.0)
+        FIELD.forEach { star ->
+            val angle = (seconds ?: 0.0) * star.speed + star.phase
+            // Stars that move stay inside the top quarter; stars already lower in the sky stay where they are.
+            val moving = seconds != null && star.y < TOP_STAR_BAND
+            val x = if (moving) {
+                (star.x + star.drift * sin(angle).toFloat()).coerceIn(0.002f, 0.998f)
+            } else star.x
+            val y = if (moving) {
+                val verticalRoom = minOf(0.012f, star.y, TOP_STAR_BAND - star.y)
+                star.y + verticalRoom * sin(angle * 0.73 + star.phase * 0.5).toFloat()
+            } else star.y
+            val shimmer = if (seconds == null) 1f else {
+                (0.86 + 0.14 * (0.5 + 0.5 * sin(angle * 0.7 + star.phase))).toFloat()
+            }
+            drawCircle(star.color.copy(alpha = star.color.alpha * shimmer), star.radius.dp.toPx(), Offset(size.width * x, size.height * y))
+        }
     }
 }
 
 /** The constellation at [time], [seconds] into the twinkling; a negative [seconds] draws it at rest. */
-private fun DrawScope.constellation(time: Long, seconds: Double, observer: Astronomy.Observer, year: Pair<Double, Float> = 0.0 to 0f) {
+private fun DrawScope.constellation(
+    time: Long, seconds: Double, observer: Astronomy.Observer, year: Pair<Double, Float> = 0.0 to 0f, accent: Color,
+) {
     val julian = Astronomy.julianDay(time)
     val (ra0, dec0) = Astronomy.precessed(OrionStars.centreRa, OrionStars.centreDec, julian)
     val centre = Astronomy.horizontal(ra0, dec0, julian, observer)
@@ -213,7 +245,7 @@ private fun DrawScope.constellation(time: Long, seconds: Double, observer: Astro
             strength * (0.6 * sin(seconds * (5.3 + i % 7) + i * 2.4) + 0.4 * sin(seconds * (11.7 + i % 5) + i))
         }
         light[i] = ((1.08 - 0.15 * star.magnitude).coerceIn(0.35, 1.0) * through * (1 + twinkle)).toFloat().coerceIn(0f, 1f)
-        colour[i] = if (up) lerp(TINTS[i], Color(0xFFFFA070), ((air - 1) / 14).toFloat().coerceIn(0f, 0.6f)) else TINTS[i]
+        colour[i] = if (up) lerp(TINTS[i], accent, ((air - 1) / 14).toFloat().coerceIn(0f, 0.6f)) else TINTS[i]
     }
 
     OrionStars.lines.forEach { (a, b) ->
@@ -240,20 +272,29 @@ private fun DrawScope.constellation(time: Long, seconds: Double, observer: Astro
 
 /** The sky behind every screen. It moves only while it is on the screen, thirty times a second. */
 @Composable
+private fun rememberSkyFrame(animate: Boolean): MutableLongState {
+    val frame = remember { mutableLongStateOf(0L) }
+    LaunchedEffect(animate) {
+        if (animate) while (true) withFrameNanos { now ->
+            if (now - frame.longValue >= 31_000_000L) frame.longValue = now
+        }
+    }
+    return frame
+}
+
+@Composable
 fun OrionSky(modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    val accent = Amber
     val observer = remember { Astronomy.observer() }
     // a phone with animations turned off gets the sky at rest
     val still = remember { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
-    var frame by remember { mutableLongStateOf(0L) }
-    if (!still) LaunchedEffect(Unit) {
-        while (true) withFrameNanos { if (it - frame >= 31_000_000L) frame = it }
-    }
+    val frame = rememberSkyFrame(!still)
     Box(modifier) {
-        Box(Modifier.fillMaxSize().backdrop())
+        Box(Modifier.fillMaxSize().backdrop(accent, if (still) null else frame))
         Canvas(Modifier.fillMaxSize()) {
-            if (still) constellation(System.currentTimeMillis(), -1.0, observer)
-            else constellation(SkyClock.time(frame), frame / 1e9, observer, SkyClock.year(frame))
+            if (still) constellation(System.currentTimeMillis(), -1.0, observer, accent = accent)
+            else constellation(SkyClock.time(frame.longValue), frame.longValue / 1e9, observer, SkyClock.year(frame.longValue), accent)
         }
     }
 }
@@ -308,7 +349,14 @@ fun orionNext(time: Long, observer: Astronomy.Observer, rising: Boolean): Long? 
 }
 
 /** The sky at rest, as a background that is drawn once. */
-fun Modifier.nightSky(): Modifier = backdrop().drawWithCache {
-    val observer = Astronomy.observer()
-    onDrawBehind { constellation(System.currentTimeMillis(), -1.0, observer) }
+@Composable
+fun Modifier.nightSky(): Modifier {
+    val accent = Amber
+    val context = LocalContext.current
+    val still = remember { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
+    val frame = rememberSkyFrame(!still)
+    return backdrop(accent, if (still) null else frame).drawWithCache {
+        val observer = Astronomy.observer()
+        onDrawBehind { constellation(System.currentTimeMillis(), -1.0, observer, accent = accent) }
+    }
 }

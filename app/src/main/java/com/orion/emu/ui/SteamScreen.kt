@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -261,7 +262,7 @@ private fun downloadStep(download: Download, short: Boolean, withPace: Boolean, 
         Download.Step.CHECKING -> (if (download.verify) "Verifying" else "Checking files") + percent
         Download.Step.GAME -> {
             val moving = withPace && download.speed > 0
-            // a card has room for the number, the speed and the time; the amber colour and the bar already say what is going on
+            // a card has room for the number, the speed and the time; the accent color and the bar already say what is going on
             val first = if (short) percent.trim() else (if (download.verify) "Repairing" else "Downloading") + percent
             first + (if (moving) " · ${SteamDownloads.speed(download.speed)}" else "") +
                 (if (moving && download.secondsLeft > 0) " · ${SteamDownloads.timeLeft(download.secondsLeft, short)}" else "")
@@ -294,8 +295,9 @@ internal fun DownloadBar(download: Download, modifier: Modifier, track: Color) {
 @Composable
 private fun SteamTile(game: SteamApp, download: Download?, record: SteamData.Record?, removing: Boolean, modifier: Modifier, open: () -> Unit) {
     val shape = RoundedCornerShape(16.dp)
-    Column(modifier.pressable(onClick = open)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(460f / 215f).shadow(12.dp, shape).clip(shape)) {
+    val source = remember { MutableInteractionSource() }
+    Column(modifier.pressable(source = source, ring = Color.Transparent, onClick = open)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(460f / 215f).shadow(12.dp, shape).controllerFocusRing(source, focusShape = shape).clip(shape)) {
             Header(game.id, Modifier.fillMaxSize())
             if (download?.unfinished == true) DownloadBar(download, Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(4.dp), Color(0x99000000))
             Box(Modifier.matchParentSize().glassEdge(shape))

@@ -41,6 +41,7 @@ import com.orion.emu.core.DefaultVersion
 import com.orion.emu.core.ExeIconExtractor
 import com.orion.emu.core.WineInfo
 import com.orion.emu.inputcontrols.InputControlsManager
+import com.orion.emu.widget.TouchscreenGestures
 import com.orion.emu.xenvironment.ImageFs
 import com.orion.emu.xenvironment.ImageFsInstaller
 import com.orion.emu.steam.SteamPlay
@@ -71,7 +72,7 @@ data class Game(
     val playtimeMs: Long,
     /** The Steam app id of a game Valve's client starts. */
     val steamApp: Int? = null,
-    /** The store a game was installed from other than Steam: [Store.GOG] or [Store.EPIC]. */
+    /** The store a game was installed from other than Steam: [Store.GOG], [Store.EPIC], or [Store.ITCH]. */
     val store: String? = null,
     /** For a game the account owns and the phone does not hold yet: its store and key ("epic:AppName"). Such a game has no shortcut or container. */
     val pending: String? = null,
@@ -83,6 +84,7 @@ data class Game(
 object Store {
     const val GOG = "gog"
     const val EPIC = "epic"
+    const val ITCH = "itch"
 
     /** A game of Steam that is in the library before it is installed (an installed one is told by its Steam app id). */
     const val STEAM = "steam"
@@ -266,6 +268,30 @@ class GameLibrary(context: Context) {
         }
     }
 
+    /** Removes the pictures and store facts looked up for a game, keeping the player's own. Returns the bytes freed. */
+    fun forgetFetched(id: String): Long {
+        if (store.read(id).artState == LibraryStore.ArtState.OWN) return 0
+        var bytes = 0L
+        LibraryStore.Art.entries.forEach {
+            val file = store.artFile(id, it)
+            val size = file.length()
+            if (file.delete()) bytes += size
+        }
+        store.update(id) { it.copy(artState = LibraryStore.ArtState.NONE, details = "") }
+        return bytes
+    }
+
+    /** Only the store's tall picture, so that a tile has a face while the rest is being looked for. */
+    fun quickCover(owned: OwnedGame): Boolean {
+        val target = store.artFile(owned.id, LibraryStore.Art.COVER)
+        if (store.art(owned.id, LibraryStore.Art.COVER) != null || !online()) return false
+        target.parentFile?.mkdirs()
+        val next = File(target.path + ".new")
+        next.delete()
+        val urls = listOfNotNull(owned.tall, owned.wide)
+        return (urls.isNotEmpty() && ArtFinder.download(urls, next) && next.renameTo(target)).also { if (!it) next.delete() }
+    }
+
     /**
      * Finds the pictures, the trailer and the facts of a game that is not installed, by its title (a GOG game by its number). When no source
      * knows it, the store's own pictures are used. Returns whether anything was found.
@@ -286,6 +312,8 @@ class GameLibrary(context: Context) {
         val fallback = mapOf(LibraryStore.Art.COVER to listOfNotNull(owned.tall, owned.wide), LibraryStore.Art.WIDE to listOfNotNull(owned.wide))
         var got = false
         for ((kind, urls) in fallback) {
+            // a cover that quickCover brought counts as found
+            if (store.art(id, kind) != null) got = true
             if (urls.isEmpty() || store.art(id, kind) != null || !online()) continue
             val next = File(store.artFile(id, kind).path + ".new")
             next.delete()
@@ -300,12 +328,13 @@ class GameLibrary(context: Context) {
 
     /** The store behind a game: what it was added with, or else where its files are. */
     private fun storeOf(shortcut: Shortcut, program: File?): String? {
-        shortcut.getExtra("store").takeIf { it == Store.GOG || it == Store.EPIC }?.let { return it }
+        shortcut.getExtra("store").takeIf { it == Store.GOG || it == Store.EPIC || it == Store.ITCH }?.let { return it }
         if (shortcut.getExtra("execArgs").contains("-epicapp=")) return Store.EPIC
         val path = program?.path ?: return null
         return when {
             "/OrionGames/Epic/" in path || "/files/epic/games/" in path -> Store.EPIC
             "/OrionGames/GOG/" in path || "/files/gog/games/" in path -> Store.GOG
+            "/OrionGames/itch.io/" in path || "/files/itch/games/" in path -> Store.ITCH
             else -> null
         }
     }
@@ -432,12 +461,12 @@ class GameLibrary(context: Context) {
     }
 
     /** Points a game at its program's new place. */
-    internal fun retarget(game: Game, program: File, cameFrom: String?) {
+    internal fun retarget(game: Game, program: File, cameFrom: String?, from: String = program.name) {
         val container = checkNotNull(ContainerManager(app).getContainerById(game.containerId)) { "The game's container is not there" }
         val dos = reach(container, program)
         var found = false
         val text = game.shortcut.readLines().joinToString("") { line ->
-            val next = DosPaths.retargeted(line, program.name, dos)
+            val next = DosPaths.retargeted(line, from, dos)
             if (next != null) found = true
             (next ?: line) + "\n"
         }
@@ -446,6 +475,27 @@ class GameLibrary(context: Context) {
         part.writeText(text)
         check(part.renameTo(game.shortcut)) { "The game's shortcut could not be saved" }
         store.update(game.id) { it.copy(program = program.absolutePath, cameFrom = cameFrom) }
+    }
+
+    /** Points a game at the program the player picked, whether or not the old one is still there. */
+    internal fun relink(game: Game, picked: File) {
+        check(picked.isFile) { "The file is not there" }
+        check(game.shortcut.isFile) { "Orion cannot rewrite this game's shortcut" }
+        val from = checkNotNull(storedName(game)) { "The game's shortcut does not name a program" }
+        retarget(game, picked.absoluteFile, cameFrom = store.read(game.id).cameFrom, from = from)
+    }
+
+    /** The program file name the game's shortcut starts, read from its Exec line. */
+    internal fun storedName(game: Game): String? {
+        val line = game.shortcut.readLines().firstOrNull { it.startsWith("Exec=") && it.contains("wine ") } ?: return null
+        val start = line.lastIndexOf("wine ")
+        val raw = line.substring(start + "wine ".length)
+        val end = Regex("""(?i)\.(exe|bat|cmd|msi|lnk)""").findAll(raw).lastOrNull()?.range?.last ?: return null
+        return raw.substring(0, end + 1)
+            .replace(Regex("""\\+ """), " ")
+            .replace(Regex("""\\+"""), "/")
+            .substringAfterLast('/')
+            .trim('"')
     }
 
     /** Deletes the game's folder for good and takes its card out. The folder is looked at again first. */
@@ -791,7 +841,33 @@ class GameLibrary(context: Context) {
         else "Orion needs file access to see the program."
     }
 
-    suspend fun launch(activity: Activity, game: Game, wait: (String) -> Unit = {}) {
+    fun microphoneWanted(game: Game): Boolean {
+        val shortcut = shortcutOf(game) ?: return false
+        val configuredDriver = shortcut.getExtra("audioDriver", shortcut.container.audioDriver)
+        val effectiveDriver = if (configuredDriver == "directaudio" && !DirectAudioSupport.isSupported(app, shortcut.container.wineVersion)) {
+            "pulseaudio"
+        } else {
+            configuredDriver
+        }
+        val own = Parts.read("envVars", shortcut.getExtra("envVars", ""))
+        if (effectiveDriver == "directaudio") {
+            val value = own["BANNER_AUDIO_DIRECT_MIC"]
+                ?: Parts.read("envVars", shortcut.container.envVars)["BANNER_AUDIO_DIRECT_MIC"]
+            return value == "1"
+        }
+        if (effectiveDriver == "pulseaudio") {
+            val mergedEnv = "${shortcut.container.envVars} ${shortcut.getExtra("envVars", "")}".trim()
+            return resolveMicrophoneEnabled(
+                gameMic = shortcut.getExtra("microphone", ""),
+                containerMic = shortcut.container.getExtra("microphone", ""),
+                globalMic = prefs.getBoolean("microphone_for_games", false),
+                mergedEnvVars = mergedEnv,
+            )
+        }
+        return false
+    }
+
+    suspend fun launch(activity: Activity, game: Game, micOff: Boolean = false, wait: (String) -> Unit = {}) {
         val (shortcut, steam) = withContext(Dispatchers.IO) {
             val shortcut = shortcutOf(game) ?: return@withContext null
             // what the container is set to may be a version that was never downloaded: it comes now, or the game does not start
@@ -816,6 +892,7 @@ class GameLibrary(context: Context) {
             putExtra("shortcut_name", game.name)
             putExtra("disableXinput", shortcut.getExtra("disableXinput", "0"))
             if (steam) putExtra(SteamPlay.INTENT_PREPARED, true)
+            putExtra("mic_off", micOff)
         })
     }
 
@@ -847,7 +924,9 @@ class GameLibrary(context: Context) {
             dxvkOverlay = config.get("dxvkHud"),
             dxvkVersion = config.get("version"),
             frameLimit = limit.takeUnless { it.isEmpty() || it == "0" } ?: "off",
-            controlsProfile = shortcut.getExtra("controlsProfile").toIntOrNull()?.takeIf { it > 0 },
+            controlsProfile = shortcut.getExtra("controlsProfile").let { saved ->
+                if (saved == TouchscreenGestures.CHOICE) TouchscreenGestures.CHOICE_ID else saved.toIntOrNull()?.takeIf { it > 0 }
+            },
             arguments = shortcut.getExtra("execArgs"),
             changed = OVERRIDES.any { shortcut.getExtra(it).isNotEmpty() },
             engine = game.program?.let(GameEngine::of),
@@ -878,7 +957,10 @@ class GameLibrary(context: Context) {
             if (DXMLPolicy.isDxml(after.wrapper)) put(Option("dxwrapperConfig", "dxmlFrameLimit", "off"), after.frameLimit)
             else put(Option("dxwrapperConfig", "framerate", "0"), after.frameLimit.toIntOrNull()?.toString() ?: "0")
         }
-        if (after.controlsProfile != before.controlsProfile) put(Option("controlsProfile"), after.controlsProfile?.toString().orEmpty())
+        if (after.controlsProfile != before.controlsProfile) put(
+            Option("controlsProfile"),
+            if (after.controlsProfile == TouchscreenGestures.CHOICE_ID) TouchscreenGestures.CHOICE else after.controlsProfile?.toString().orEmpty(),
+        )
         if (after.arguments != before.arguments) put(Option("execArgs"), after.arguments.trim())
         saveSetup(game.containerId, game, changes)
     }
@@ -893,7 +975,12 @@ class GameLibrary(context: Context) {
         shortcut.saveData()
     }
 
-    fun controlProfiles(): List<Pair<Int, String>> = InputControlsManager(app).profiles.map { it.id to it.name }
+    /** The choices of "Touch controls": the layouts, with the touchscreen mouse under Virtual Gamepad. */
+    fun controlProfiles(): List<Pair<Int, String>> {
+        val layouts = InputControlsManager(app).profiles.map { it.id to it.name }
+        val at = layouts.indexOfFirst { it.second == "Virtual Gamepad" }.let { if (it < 0) layouts.size else it + 1 }
+        return layouts.take(at) + (TouchscreenGestures.CHOICE_ID to "Touchscreen mouse") + layouts.drop(at)
+    }
 
     // ---------------------------------------------------------------- all settings
 
@@ -970,7 +1057,7 @@ class GameLibrary(context: Context) {
         "audioDriver" to c.audioDriver,
         "midiSoundFont" to c.midiSoundFont,
         "microphone" to c.getExtra("microphone").ifEmpty {
-            if (com.orion.emu.core.DirectAudioSupport.isMicEnabledInEnv(c.envVars) || prefs.getBoolean("microphone_for_games", false)) "1" else "0"
+            if (isDirectMicEnabledInEnv(c.envVars) || prefs.getBoolean("microphone_for_games", false)) "1" else "0"
         },
         "emulator" to (c.emulator?.lowercase() ?: if (arm64ec) "fexcore" else "box64"),
         "fexcoreVersion" to (c.fexCoreVersion ?: DefaultVersion.FEXCORE),

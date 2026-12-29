@@ -33,11 +33,9 @@ import com.orion.emu.xconnector.UnixSocketConfig;
 import com.orion.emu.xenvironment.EnvironmentComponent;
 import com.orion.emu.xenvironment.ImageFs;
 
-import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.URL;
 import java.nio.file.Files;
@@ -276,38 +274,8 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
                 extractEmulatorsDlls();
             else
                 extractBox64Files();
-            checkDependencies();
             pid = execGuestProgram();
         }
-    }
-
-
-    private String checkDependencies() {
-        String curlPath = environment.getImageFs().getRootDir().getPath() + "/usr/lib/libXau.so";
-        String lddCommand = "ldd " + curlPath;
-
-        StringBuilder output = new StringBuilder("Checking Curl dependencies...\n");
-
-        try {
-            java.lang.Process process = Runtime.getRuntime().exec(lddCommand);
-            BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-            BufferedReader errorReader = new BufferedReader(new InputStreamReader(process.getErrorStream()));
-
-            String line;
-            while ((line = reader.readLine()) != null) {
-                output.append(line).append("\n");
-            }
-            while ((line = errorReader.readLine()) != null) {
-                output.append(line).append("\n");
-            }
-
-            process.waitFor();
-        } catch (Exception e) {
-            output.append("Error running ldd: ").append(e.getMessage());
-        }
-
-        Log.d("CurlDeps", output.toString()); // Log the full dependency output
-        return output.toString();
     }
 
 
@@ -505,6 +473,12 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
                 ld_preload = appendPreload(ld_preload, ssbsPath);
                 envVars.put("ORION_FORCE_SSBS", "1");
             }
+        }
+
+        String audioTapPath = copyNativeLibToImageFs("libaudiotap.so", imageFs);
+        if (audioTapPath != null) {
+            ld_preload = appendPreload(ld_preload, audioTapPath);
+            envVars.put("ORION_AUDIO_TAP_SOCKET", new File(imageFs.getTmpDir(), "orion_audio_tap.sock").getAbsolutePath());
         }
 
         // a debugging hook: an extra library from the environment (a measuring tool such as libfsprof.so)

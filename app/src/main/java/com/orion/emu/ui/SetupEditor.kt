@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.dp
 import com.orion.emu.library.Choice
 import com.orion.emu.library.EnvNames
@@ -64,6 +65,8 @@ class SetupEditor(initial: Setup, val choices: SetupChoices, private val store: 
 }
 
 /** One of a few values. [custom] adds a line for a value typed by hand. */
+const val SIZE_CUSTOM_VALUE = "custom"
+
 class Custom(val title: String, val hint: String, val line: String, val accept: (String) -> String?)
 
 @Composable
@@ -79,8 +82,12 @@ fun SetupEditor.Pick(
     mark: Mark? = null,
     variable: String? = EnvNames.line(EnvNames.of(option)),
     onPick: ((String) -> Unit)? = null,
+    disabled: ((String) -> String?)? = null,
+    onCustom: (() -> Unit)? = null,
+    /** The value to show as chosen, where it differs from the saved one. */
+    shown: String? = null,
 ) {
-    val value = this[option]
+    val value = shown ?: this[option]
     SettingRow(title, detail = detail, value = label(value), own = own(option), icon = icon, mark = mark, variable = variable, onClick = {
         dialog = {
             var typing by remember { mutableStateOf(false) }
@@ -89,15 +96,21 @@ fun SetupEditor.Pick(
                 close()
             } else GlassDialog(title, ::close) {
                 // a value that is not among the offered ones, typed or from an older save, can still be seen
-                val shown = if (from.any { it.value == this@Pick[option] }) from else from + Choice(this@Pick[option], label(this@Pick[option]))
-                shown.forEach { choice ->
-                    SettingRow(choice.label, Modifier.padStart(choice.value == this@Pick[option]), detail = note(option, choice.value, notes[choice.value]), onClick = {
-                        if (onPick != null) onPick(choice.value)
-                        else {
-                            set(option, choice.value)
-                            close()
+                val choicesShown = if (from.any { it.value == value }) from else from + Choice(value, label(value))
+                choicesShown.forEach { choice ->
+                    val reason = disabled?.invoke(choice.value)
+                    SettingRow(choice.label, Modifier.padStart(choice.value == (shown ?: this@Pick[option])).alpha(if (reason == null) 1f else 0.4f), detail = reason ?: note(option, choice.value, notes[choice.value]), onClick = {
+                        if (reason == null) {
+                            if (choice.value == SIZE_CUSTOM_VALUE && onCustom != null) {
+                                close()
+                                onCustom()
+                            } else if (onPick != null) onPick(choice.value)
+                            else {
+                                set(option, choice.value)
+                                close()
+                            }
                         }
-                    }, trailing = { Tick(choice.value == this@Pick[option]) })
+                    }, trailing = { Tick(choice.value == (shown ?: this@Pick[option])) })
                 }
                 if (custom != null) SettingRow(custom.line, onClick = { typing = true })
             }
@@ -114,7 +127,7 @@ fun Tick(chosen: Boolean) {
 fun SetupEditor.Switch(title: String, option: Option, detail: String? = null, on: String = "1", off: String = "0", icon: ImageVector? = null, variable: String? = EnvNames.line(EnvNames.of(option))) {
     val checked = this[option] == on
     val flip = { set(option, if (checked) off else on) }
-    SettingRow(title, detail = detail, own = own(option), icon = icon, variable = variable, onClick = flip, trailing = { Toggle(checked) { flip() } })
+    SettingRow(title, detail = detail, own = own(option), icon = icon, variable = variable, onClick = flip, trailing = { Toggle(checked) { flip() } }, focusToggleAtTrailing = true)
 }
 
 /** One of a long list, found by typing. */
@@ -145,14 +158,28 @@ fun SetupEditor.PickFromMany(title: String, option: Option, from: List<Choice>, 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SetupEditor.Cores(title: String, option: Option, detail: String? = null, icon: ImageVector? = null) {  // sets no variable: the cores go to the process's affinity
-    fun chosen() = this[option].split(',').mapNotNull { it.trim().toIntOrNull() }.filter { it < choices.processors }.toSortedSet()
+    fun chosen() = this[option].split(',').mapNotNull { it.trim().toIntOrNull() }.filter { it in 0 until choices.processors }.toSortedSet()
     val now = chosen()
     SettingRow(title, detail = detail, value = if (now.size >= choices.processors) "All" else "${now.size} of ${choices.processors}", own = own(option), icon = icon, onClick = {
         dialog = {
             GlassDialog(title, ::close, actions = { ButtonRow { AccentButton("Done", onClick = ::close) } }) {
+                val active = chosen()
+                if (choices.performanceCpuList.isNotEmpty() && choices.performanceCpuList != choices.allCpuList) {
+                    FlowRow(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val perfSelected = active.joinToString(",") == choices.performanceCpuList
+                        val allSelected = active.size >= choices.processors
+                        GlassButton("Performance cores", icon = if (perfSelected) Icons.Check else Icons.Bolt, tint = if (perfSelected) Amber else InkSoft) {
+                            set(option, choices.performanceCpuList)
+                        }
+                        GlassButton("All cores", icon = if (allSelected) Icons.Check else null, tint = if (allSelected) Amber else InkSoft) {
+                            set(option, choices.allCpuList)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
                 FlowRow(Modifier.padding(horizontal = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     repeat(choices.processors) { core ->
-                        val on = core in chosen()
+                        val on = core in active
                         val speed = choices.coreSpeeds.getOrNull(core)
                         GlassButton(if (speed != null) "$core · $speed GHz" else "Core $core", icon = if (on) Icons.Check else null, tint = if (on) Amber else InkSoft) {
                             val next = chosen().apply { if (on) remove(core) else add(core) }

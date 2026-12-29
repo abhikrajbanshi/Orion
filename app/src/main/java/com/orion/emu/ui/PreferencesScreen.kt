@@ -6,6 +6,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
+import com.orion.emu.widget.RecordingSettings
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -31,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
@@ -57,7 +61,27 @@ private fun Kept(key: String, otherwise: Boolean, title: String, icon: androidx.
         on = value
         preferences.edit().putBoolean(key, value).apply()
     }
-    SettingRow(title, detail = detail, icon = icon, onClick = { set(!on) }, trailing = { Toggle(on) { set(it) } })
+    SettingRow(title, detail = detail, icon = icon, onClick = { set(!on) }, trailing = { Toggle(on) { set(it) } }, focusToggleAtTrailing = true)
+}
+
+/** A choice of Orion's own, kept the moment it is made: the [options] in a row, the one picked stored under [key]. */
+@Composable
+private fun Chosen(key: String, usual: Int, title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, options: List<String>) {
+    val context = LocalContext.current
+    val preferences = remember { PreferenceManager.getDefaultSharedPreferences(context) }
+    var selected by remember { mutableIntStateOf(preferences.getInt(key, usual).coerceIn(0, options.size - 1)) }
+    Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconTile(icon)
+            Spacer(Modifier.width(12.dp))
+            Text(title, color = Ink, style = MaterialTheme.typography.bodyLarge)
+        }
+        Spacer(Modifier.height(10.dp))
+        Segmented(options, selected, Modifier.fillMaxWidth()) {
+            selected = it
+            preferences.edit().putInt(key, it).apply()
+        }
+    }
 }
 
 /** What holds for Orion as a whole, whatever the game or container. */
@@ -74,6 +98,14 @@ fun PreferencesScreen(model: LibraryViewModel, host: Host) {
     var languages by remember { mutableStateOf(false) }
     var reinstall by remember { mutableStateOf(false) }
     var path by remember { mutableStateOf(folder.path()) }
+    var choosingAccent by remember { mutableStateOf(false) }
+    var choosingLook by remember { mutableStateOf(false) }
+    var accent by remember { mutableStateOf(savedAccent(context)) }
+    var look by remember { mutableStateOf(savedLook(context)) }
+    var amoled by remember { mutableStateOf(savedAmoled(context)) }
+    var followSystem by remember { mutableStateOf(savedFollowSystem(context)) }
+    var fontScale by remember { mutableFloatStateOf(savedFontScale(context)) }
+    var uiScale by remember { mutableFloatStateOf(savedUiScale(context)) }
     var fontRevision by remember { mutableIntStateOf(0) }
     var removingFont by remember { mutableStateOf<String?>(null) }
     val fonts = remember(fontRevision, model.packageRevision) { MidiManager.getSoundFontDir(context).listFiles().orEmpty().map { it.name }.sorted() }
@@ -116,16 +148,94 @@ fun PreferencesScreen(model: LibraryViewModel, host: Host) {
                 SettingsGroup("Feel", wide) {
                     var haptics by remember { mutableStateOf(Feel.haptics(context)) }
                     var sounds by remember { mutableStateOf(Feel.sounds(context)) }
+                    var music by remember { mutableStateOf(Music.enabled(context)) }
                     SettingRow(
                         "Haptic feedback", icon = Icons.Vibrate, detail = "A soft tick under the finger, firmer for choices, and a rise when something is done",
                         onClick = { haptics = !haptics; Feel.setHaptics(context, haptics) },
-                        trailing = { Toggle(haptics) { haptics = it; Feel.setHaptics(context, it) } },
+                        trailing = { Toggle(haptics) { haptics = it; Feel.setHaptics(context, it) } }, focusToggleAtTrailing = true,
                     )
                     SettingRow(
                         "Interface sounds", icon = Icons.Speaker, detail = "Quiet clicks and chimes. They follow the phone's silent mode and are never heard in a game",
                         onClick = { sounds = !sounds; Feel.setSounds(context, sounds) },
-                        trailing = { Toggle(sounds) { sounds = it; Feel.setSounds(context, it) } },
+                        trailing = { Toggle(sounds) { sounds = it; Feel.setSounds(context, it) } }, focusToggleAtTrailing = true,
                     )
+                    SettingRow(
+                        "Background music", icon = Icons.Note, detail = "Plays in Orion's menus and stops during games",
+                        onClick = { music = !music; Music.setEnabled(context, music) },
+                        trailing = { Toggle(music) { music = it; Music.setEnabled(context, it) } }, focusToggleAtTrailing = true,
+                    )
+                }
+            }
+            item {
+                SettingsGroup("Look", wide) {
+                    SettingRow("Theme", value = look.title, onClick = { choosingLook = true }, icon = Icons.Palette)
+                    SettingRow(
+                        "Color", value = if (followSystem) "Wallpaper" else accent.title,
+                        onClick = { choosingAccent = true }, icon = Icons.Drop,
+                    )
+                    val amoledApplies = look == OrionLook.M3_EXPRESSIVE
+                    SettingRow(
+                        "AMOLED black", icon = Icons.Monitor,
+                        detail = if (amoledApplies) "True black backgrounds with very dark cards; best on AMOLED screens" else "The Orion look is already black",
+                        onClick = if (amoledApplies) ({ amoled = !amoled; chooseAmoled(context, amoled) }) else null,
+                        trailing = {
+                            Toggle(
+                                amoled,
+                                Modifier.graphicsLayer { alpha = if (amoledApplies) 1f else 0.4f },
+                            ) { if (amoledApplies) { amoled = it; chooseAmoled(context, it) } }
+                        },
+                    )
+                    Column(Modifier.padding(bottom = 6.dp)) {
+                        SettingRow(
+                            "Text size", value = "${(fontScale * 100).roundToInt()} %",
+                            detail = "Scales text in Orion's screens",
+                            icon = Icons.Lines,
+                            trailing = if (fontScale != 1f) ({
+                                RoundButton(Icons.Undo, "Reset text size to 100 %", size = 30.dp) { fontScale = 1f; keepFontScale(context, 1f) }
+                            }) else null,
+                        )
+                        GlassSlider(
+                            fontScale, { fontScale = it; previewFontScale(it) }, Modifier.padding(horizontal = 18.dp),
+                            range = FONT_SCALE_MIN..FONT_SCALE_MAX, onDone = { keepFontScale(context, fontScale) },
+                        )
+                    }
+                    Column(Modifier.padding(bottom = 6.dp)) {
+                        SettingRow(
+                            "Interface size", value = "${(uiScale * 100).roundToInt()} %",
+                            detail = "Scales buttons, spacing and icons across Orion",
+                            icon = Icons.Shapes,
+                            trailing = if (uiScale != 1f) ({
+                                RoundButton(Icons.Undo, "Reset interface size to 100 %", size = 30.dp) { uiScale = 1f; keepUiScale(context, 1f) }
+                            }) else null,
+                        )
+                        GlassSlider(
+                            uiScale, { uiScale = it; previewUiScale(it) }, Modifier.padding(horizontal = 18.dp),
+                            range = UI_SCALE_MIN..UI_SCALE_MAX, onDone = { keepUiScale(context, uiScale) },
+                        )
+                    }
+                }
+            }
+            item {
+                val maxRefresh = remember(context) {
+                    val display = if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        context.display
+                    } else {
+                        @Suppress("DEPRECATION")
+                        (context.getSystemService(android.content.Context.WINDOW_SERVICE) as? android.view.WindowManager)?.defaultDisplay
+                    }
+                    display?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 60f
+                }
+                val fpsOptions = remember(maxRefresh) {
+                    if (maxRefresh >= 110f) listOf("24", "30", "60", "120") else listOf("24", "30", "60")
+                }
+                SettingsGroup("Recording", wide) {
+                    Chosen(RecordingSettings.SIDE, RecordingSettings.USUAL_SIDE, "Resolution", Icons.Film, listOf("540p", "720p", "1080p", "Game"))
+                    Chosen(RecordingSettings.FRAME_RATE, RecordingSettings.USUAL_FPS, "Frames a second", Icons.Gauge, fpsOptions)
+                    Chosen(RecordingSettings.QUALITY, RecordingSettings.USUAL_RATE, "Bitrate", Icons.Speed, listOf("6 Mbps", "12 Mbps", "20 Mbps", "35 Mbps", "50 Mbps"))
+                    Chosen(RecordingSettings.CODEC, 0, "Video format", Icons.Sliders, listOf("H.264", "H.265 (smaller files)"))
+                    Kept(RecordingSettings.SOUND, true, "Record the game's sound", Icons.Speaker, "Records in-game audio (PulseAudio, DirectAudio, ALSA)")
+                    Kept(RecordingSettings.HUD, false, "Performance display in recordings", Icons.Gauge, "Draws the frame rate and other readings into the video")
+                    Kept(RecordingSettings.BADGE, true, "Recording timer", Icons.Record, "A small clock you can move; tap it for pause, screenshot and stop")
                 }
             }
             item {
@@ -153,6 +263,7 @@ fun PreferencesScreen(model: LibraryViewModel, host: Host) {
                     }
                     SettingRow(
                         "Microphone for games", icon = Icons.Speaker, onClick = { turn(!microphone) }, trailing = { Toggle(microphone) { turn(it) } },
+                        focusToggleAtTrailing = true,
                         detail = if (refused) "Android did not allow it. Allow the microphone for Orion in the phone's settings."
                         else "Games see it as a Windows recording device. It is open only while a game records from it, and the in-game menu mutes it.",
                     )
@@ -213,6 +324,58 @@ fun PreferencesScreen(model: LibraryViewModel, host: Host) {
                     SettingRow("Reinstall system files", detail = "Unpacks Orion's Linux files again", icon = Icons.Sync, onClick = { reinstall = true })
                 }
             }
+        }
+    }
+
+    if (choosingLook) GlassDialog("Theme", { choosingLook = false }) {
+        OrionLook.entries.forEach { option ->
+            SettingRow(
+                option.title,
+                detail = option.description,
+                onClick = {
+                    look = option
+                    chooseLook(context, option)
+                    choosingLook = false
+                },
+                trailing = { Tick(look == option) },
+            )
+        }
+    }
+
+    if (choosingAccent) GlassDialog("Color", { choosingAccent = false }) {
+        val dynamic = android.os.Build.VERSION.SDK_INT >= 31
+        val accents = OrionAccent.entries
+        fun chooseAccentOption(option: OrionAccent) {
+            followSystem = false
+            chooseFollowSystem(context, false)
+            accent = option
+            chooseAccent(context, option)
+            choosingAccent = false
+        }
+        SettingRow(
+            accents.first().title,
+            detail = accents.first().description,
+            onClick = { chooseAccentOption(accents.first()) },
+            trailing = { Tick(!followSystem && accent == accents.first()) },
+        )
+        SettingRow(
+            "Follow system colors",
+            detail = if (dynamic) "Use the wallpaper's Material You colors instead" else "Needs Android 12 or newer",
+            detailStyle = MaterialTheme.typography.labelSmall,
+            onClick = if (dynamic) ({
+                followSystem = true
+                chooseFollowSystem(context, true)
+                choosingAccent = false
+            }) else null,
+            trailing = { Tick(followSystem) },
+        )
+        accents.drop(1).forEach { option ->
+            SettingRow(
+                option.title,
+                detail = option.description,
+                onClick = { chooseAccentOption(option) },
+                trailing = { Tick(!followSystem && accent == option) },
+            )
         }
     }
 

@@ -1,3 +1,7 @@
+# Orion-team
+Main Repo for the team
+merge and test all changes here
+
 <div align="center">
 
 <picture>
@@ -101,3 +105,4 @@ Orion Emu is free software under the **GNU General Public License, version 3**. 
 - **Stores:** [JavaSteam](https://github.com/Longi94/JavaSteam) for Steam, BCD's work and its Porthole authors for cloud saves, GameNative and heroic-gogdl notes for GOG and Epic
 - **Upscaling and frame generation:** Snapdragon GSR, AMD FSR, [ZeroFG](https://github.com/hy300leosquizz-ctrl/ZeroFG)
 - **Sound, codes and type:** PulseAudio, Oboe, SONiVOX EAS wavetable, ZXing, SpongyCastle, the Inter typeface, nGlide
+

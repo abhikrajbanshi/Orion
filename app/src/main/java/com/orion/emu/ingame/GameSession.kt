@@ -21,6 +21,10 @@ data class Controls(
     val mouseSpeed: Float = 1f,
     /** Whether the game's rumble makes this phone vibrate (a controller's own motors are not touched by it). */
     val phoneRumble: Boolean = true,
+    /** Whether touch control visuals stay static during input to avoid redraw work. */
+    val performanceMode: Boolean = false,
+    /** Whether fingers work as on a Windows tablet, in place of a touch layout. */
+    val touchscreenMouse: Boolean = false,
 )
 
 /** Frame generation. [mode]: 0 automatic (as many as the display can show, up to [multiplier]), 1 fixed multiplier, 2 target frame rate. */
@@ -151,11 +155,13 @@ interface GameSession {
     fun setButtonsShown(shown: Boolean)
     fun setAutoHide(on: Boolean)
     fun setHaptics(on: Boolean)
+    fun setPerformanceMode(on: Boolean)
     fun setPhoneRumble(on: Boolean)
     fun setMenuByController(on: Boolean)
     fun setHideTouchOnExternal(on: Boolean)
     fun setMouseSpeed(speed: Float)
     fun setFloatingSticks(on: Boolean)
+    fun setTouchscreenMouse(on: Boolean)
     fun setTouchMouse(on: Boolean)
     fun setRelativeMouse(on: Boolean)
     fun editControls()
@@ -185,6 +191,16 @@ interface GameSession {
 
     fun showKeyboard()
     fun enterPictureInPicture()
+
+    /** In-game video recording (GameRecorder): whether one is going on, and starting or ending it. */
+    val recording: Boolean
+    fun toggleRecording()
+    val recordingPaused: Boolean
+    /** Time recorded so far, not counting pauses. */
+    val recordingElapsedMs: Long
+    fun toggleRecordingPause()
+    /** A still of the game, saved to Pictures/Orion. */
+    fun takeScreenshot()
 
     /** Asks Wine for its processes; [listener] is called on the UI thread with the whole list. Null stops listening. */
     fun watchProcesses(listener: ProcessListener?)

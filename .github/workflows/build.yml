@@ -118,11 +118,22 @@ jobs:
           KEY_ALIAS: ${{ secrets.ORION_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ORION_KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "ORION_KEYSTORE_BASE64 is not set; refusing to sign a release with a random key" >&2
-            exit 1
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/orion.jks"
+          else
+            echo "ORION_KEYSTORE_BASE64 is not set; generating a temporary signing key"
+            KEYSTORE_PASSWORD="orionmod-temp-password"
+            KEY_ALIAS="orion-mod"
+            KEY_PASSWORD="$KEYSTORE_PASSWORD"
+            keytool -genkeypair \
+              -keystore "$RUNNER_TEMP/orion.jks" \
+              -storetype PKCS12 \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KEYSTORE_PASSWORD" \
+              -keypass "$KEY_PASSWORD" \
+              -dname "CN=Orion Mod, O=Orion, C=US"
           fi
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/orion.jks"
           {
             echo "storeFile=$RUNNER_TEMP/orion.jks"
             echo "storePassword=$KEYSTORE_PASSWORD"

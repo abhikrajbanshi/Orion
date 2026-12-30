@@ -53,6 +53,7 @@ object DiagnosticsAnalyzer {
     private val GENERAL_ERROR = Regex("(?i)\\b(error|err:|failed|failure|fatal|exception|denied|refused|timed out|timeout|unavailable|corrupt|invalid|abort|cannot|could not|unable to)\\b")
     private val GENERAL_CRASH = Regex("(?i)(FATAL EXCEPTION|Fatal signal|JNI DETECTED ERROR|FORTIFY:|OutOfMemoryError|SIGSEGV|SIGABRT|SIGILL|SIGBUS|Segmentation fault|Illegal instruction|Unhandled exception|Unhandled page fault)")
     private val WINE_FIXTURE_NOISE = Regex("(?i)^[0-9a-f]+:fixme:")
+    private val HEALTHY_AUDIO_HB = Regex("(?i)(DirectAudio:\\s*hb:.*\\bxruns=0\\b|\\bxruns=0\\b(?!.*\\b(fail|failed|error|unable|unavailable|broken|timeout)\\b))")
 
     private val FEATURE_RULES = listOf(
         FeatureRule(
@@ -65,15 +66,17 @@ object DiagnosticsAnalyzer {
         FeatureRule(
             feature = "DirectAudio",
             sourcePattern = Regex("(?i)(winedirectaudio|DirectAudioTap|DirectAudio|libaudiotap|audiotap|BANNER_AUDIO_DIRECT|ORION_AUDIO_TAP_SOCKET)"),
-            errorPattern = Regex("(?i)(fail|error|unable|unavailable|could not|disconnect|xrun|underrun|timeout|broken|fallback)"),
+            errorPattern = Regex("(?i)(fail|error|unable|unavailable|could not|disconnect|xruns=[1-9]\\d*|\\bxrun\\b|underrun|timeout|broken|fallback)"),
             crashPattern = GENERAL_CRASH,
+            ignorePattern = HEALTHY_AUDIO_HB,
             defaultSummary = "DirectAudio driver, AAudio stream, or audio tap error",
         ),
         FeatureRule(
             feature = "PulseAudio",
             sourcePattern = Regex("(?i)(PulseAudioComponent|pasink|PulseTap|pulseaudio|module-oboe-sink|module-aaudio-sink|pa_simple|pa_context|OboeSink|AudioStreamBuffered)"),
-            errorPattern = Regex("(?i)(E:|fail|error|ECONNREFUSED|refused|unavailable|missing symbol|could not|timeout|xrun|died|cannot)"),
+            errorPattern = Regex("(?i)(E:|fail|error|ECONNREFUSED|refused|unavailable|missing symbol|could not|timeout|xruns=[1-9]\\d*|\\bxrun\\b|died|cannot)"),
             crashPattern = GENERAL_CRASH,
+            ignorePattern = HEALTHY_AUDIO_HB,
             defaultSummary = "PulseAudio daemon, Oboe sink, pasink, or recording tap error",
         ),
         FeatureRule(
@@ -106,11 +109,11 @@ object DiagnosticsAnalyzer {
         ),
         FeatureRule(
             feature = "Wine / Guest Program",
-            sourcePattern = Regex("(?i)(^err:|err:module|err:ntdll|err:seh|err:ole|err:virtual|wine:|Unhandled page fault|Unhandled exception|loader\\.c)"),
-            errorPattern = Regex("(?i)(^err:|err:|Unhandled|fail|error|cannot|could not|missing|not found|status\\s+0xc)"),
+            sourcePattern = Regex("(?i)(Unhandled page fault|Unhandled exception|err:seh:raise_exception|wine: could not load)"),
+            errorPattern = Regex("(?i)(Unhandled page fault|Unhandled exception|err:seh:raise_exception|wine: could not load)"),
             crashPattern = Regex("(?i)(Unhandled page fault|Unhandled exception|status\\s+0xc0000|err:seh:raise_exception)"),
             ignorePattern = WINE_FIXTURE_NOISE,
-            defaultSummary = "Wine or Windows guest program error",
+            defaultSummary = "Wine or Windows guest program crash",
         ),
     )
 

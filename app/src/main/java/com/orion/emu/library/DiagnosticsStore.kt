@@ -541,7 +541,7 @@ object DiagnosticsStore {
         }
     }
 
-    private val logcatNoise = Regex(" XServerDisplayActivity: on(ModifyWindowProperty|MapWindow|DestroyWindow):| I chatty\\s+:| type=1400 audit\\(.*sysfs_mm")
+    private val logcatNoise = Regex(" XServerDisplayActivity: on(ModifyWindowProperty|MapWindow|DestroyWindow):| I chatty\\s+:| E perf_hint: createSessionUsingConfig:| D PerfBoost: \\d+ spinner\\(s\\) running| type=1400 audit\\(.*sysfs_mm")
 
     private fun readLogcatTail(lines: Int): List<String> = runCatching {
         val fetch = maxOf(lines * 6, 2_500)

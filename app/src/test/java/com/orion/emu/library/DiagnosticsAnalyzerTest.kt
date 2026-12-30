@@ -96,7 +96,7 @@ class DiagnosticsAnalyzerTest {
             val orionLogs = File(root, "orion_logs").apply { mkdirs() }
             File(orionLogs, "re2_2026-12-29.txt").writeText("wine log line\n")
             File(orionLogs, "dxvk_2026.log").writeText("dxvk line\n")
-            File(orionLogs, "nested/vkd3d.log").apply { parentFile.mkdirs(); writeText("vkd3d err\n") }
+            File(orionLogs, "nested/vkd3d.log").apply { parentFile?.mkdirs(); writeText("vkd3d err\n") }
 
             val sessions = File(root, "sessions").apply { mkdirs() }
             val sDir = File(sessions, "20261229_214104_abc123").apply { mkdirs() }
@@ -122,5 +122,38 @@ class DiagnosticsAnalyzerTest {
         } finally {
             root.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `ignores healthy directaudio xruns=0 heartbeat and benign wine errors while flagging non-zero xruns`() {
+        val clean = DiagnosticsAnalyzer.analyze(
+            DiagnosticsAnalyzer.AnalysisInput(
+                status = "ok",
+                exitCode = 137,
+                wineLines = listOf(
+                    "wine: failed to start L\"C:\\\\windows\\\\sysarm32\\\\rundll32.exe\": c0000135",
+                    "err:   readMonitorEdidFromKey: Failed to get EDID reg key size",
+                    "err:   DXGI: Failed to parse display metadata + colorimetry info, using blank.",
+                    "0024:err:module:import_dll Loading library foo.dll failed",
+                ),
+                logcatLines = listOf(
+                    "12-30 00:11:37.633 18050 18145 I DirectAudio: hb: cb=23000 voices=1 buf=768 cap=4800 xruns=0",
+                    "12-30 00:11:42.966 18050 18145 I DirectAudio: hb: cb=24000 voices=1 buf=768 cap=4800 xruns=0",
+                ),
+            ),
+        )
+        assertTrue(clean.issues.isEmpty())
+        assertEquals("No errors detected", clean.headline)
+
+        val underrun = DiagnosticsAnalyzer.analyze(
+            DiagnosticsAnalyzer.AnalysisInput(
+                status = "ok",
+                logcatLines = listOf(
+                    "12-30 00:11:42.966 18050 18145 I DirectAudio: hb: cb=24000 voices=1 buf=768 cap=4800 xruns=4",
+                ),
+            ),
+        )
+        assertEquals(1, underrun.issues.size)
+        assertEquals("DirectAudio", underrun.issues.first().feature)
     }
 }

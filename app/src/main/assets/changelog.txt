@@ -1,3 +1,16 @@
+## 1.0.0-beta.7-hotfix
+### Fixes & improvements
+- PulseAudio 17 Android compat: added native libpulse_compat.so (backtrace/backtrace_symbols via _Unwind_Backtrace and syscall memfd_create) plus ELF64 symbol-version/weak patching and LD_PRELOAD/RTLD_GLOBAL loading across PulseAudioComponent, pasink, and pulse_tap so PulseAudio 17.0.0 runs cleanly on Android 9–12 (API < 33)
+- Log Manager games: added Available games to Log Manager to view per-game sessions and open game log controls directly
+- Game log controls: embedded the game Logs settings section (Wine, DXVK, VKD3D-Proton, DXML, Wrapper, FEXCore, Box64, crash trace, write-to-files) inside Log Manager, plus an Open Log Manager shortcut inside Game Settings → Logs
+- Share logs as .zip: added Share all logs (.zip) and per-session Share .zip to bundle every file created in Orion/logs alongside captured session reports via Android FileProvider share sheet
+- Audio & GFX capture: updated Log Manager Audio tab to collect DirectAudio, AAudio, Oboe, AudioTap, pasink, and PulseAudio lines across pulse/wine/logcat; enabled BANNER_AUDIO_DIRECT_LOG=1 on next-run-debug; updated GFX tab for FrameGen/wrapper/DX logs; filtered noisy window-property/perf_hint/PerfBoost logcat spam and fixed default + next-run-debug display
+- Cleaner fault detection: ignored healthy DirectAudio heartbeats (xruns=0) while catching non-zero xruns and real errors, and ignored non-fatal Wine/DXVK err chatter (such as sysarm32\rundll32.exe and EDID key warnings) unless a Wine/guest crash occurs
+- CI MaliBridge fallback: added GH_TOKEN auth and GitHub web release fallback for MLD3D packaging to prevent unauthenticated API rate-limit failures
+
+### Also included from 1.0.0-beta.7
+- From beta.7 & fork: Log Manager & feature fault detector, PulseAudio 17.0.0 (Oboe sink, pasink, recording tap), upstream Orion-team merge (itch.io store, in-game recording & screenshots, MLD3D, Setup Backup & Restore, Orion FG interpolation, AMOLED/Material You colors, text/UI scaling, Storage manager, Orion-team DirectAudio), plus LSFG Native / WFG / Win-FG Native, Audio tuning & Microphone, Display Sync, Box64EC / Force SSBS / RAM Booster, Direct Controller, and com.orion.mod package ID
+
 ## 1.0.0-beta.7
 ### Added in this release
 - Log Manager: added Settings → Privacy and security → Log manager with always-on local session diagnostics, automatic subsystem/mod fault and crash detection (DirectAudio, PulseAudio, Frame Gen, Graphics / Vulkan / DX, Translator / CPU / Sync, Direct Controller / Mic, Wine / Guest Program, App / Android Runtime), ApplicationExitInfo crash/OOM/ANR tracking, one-shot next-run debug capture toggle, scrubbed paste-ready Markdown reports, and log file previews
